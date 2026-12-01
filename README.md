@@ -120,6 +120,7 @@ and hash.
 | `GET /stats` | Totals per type and per source |
 | `POST /analyze/logs` | Match an nginx `combined` access log against the store |
 | `GET /health` | Liveness check |
+| `GET /health/feeds` | Ingestion health per feed: last success, cadence, stale and stalled runs |
 
 `/check` infers the type (IP, domain, URL, MD5 or SHA256) and normalizes the value with the same
 rules used at ingestion; it returns **404** when the value is valid but unknown and **422** when it
@@ -169,7 +170,12 @@ authentication attempts are capped at **10 per minute per IP** (`AUTH_FAILURE_PE
 return 429. Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 `X-RateLimit-Reset`; a 429 carries `Retry-After`. The limits are configurable
 (`RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_LOGS_PER_MINUTE`). `/health`, `/docs` and
-`/openapi.json` are unauthenticated and exempt. The client is `request.client.host`.
+`/openapi.json` are unauthenticated and exempt. `/health/feeds` is public too: it reports each
+feed's expected cadence, last success, age and last status, and two flags. `stale` means the feed
+has missed three of its own cadences (3 h for URLhaus and Blocklist.de, 18 h for PhishTank, 3 days
+for ThreatFox), and `stalled` means a `running` row is older than two hours, which is a dead
+worker's row rather than a live one. Stalled runs are reported, never rewritten, so the evidence
+of the crash survives. The client is `request.client.host`.
 `X-Forwarded-For` and `X-Forwarded-Proto` are only believed when the peer is listed in
 `TRUSTED_PROXIES` (comma-separated IPs or CIDRs, empty by default); the shipped compose stack
 trusts only the Caddy container, so a client that reaches the API directly cannot forge its
@@ -390,6 +396,8 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
     every 60 min).
   - [x] Indicator lifecycle: `listed` per source from the latest successful export, with
     delisted indicators scoring 0 instead of staying malicious forever.
+  - [x] Ingestion observability: public `/health/feeds` with per-feed staleness and stalled-run
+    detection.
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -465,6 +473,12 @@ Short version; detailed notes will grow with the project.
 - **Confidence counts only sources that still list the indicator.** A dropped source no longer
   vouches for it; when no feed lists it anymore the score is 0 with an explicit reason, while
   the row and its provenance remain queryable for forensics.
+- **Staleness is measured against each feed's own cadence, and dead runs are reported, not
+  rewritten.** `/health/feeds` derives expectations from the Beat schedule itself (three missed
+  cadences = stale), so adding a feed does not require a second threshold to maintain. A
+  `running` row older than two hours is surfaced as `stalled` but left intact: it is the only
+  evidence that a worker died mid-run. The endpoint is public because it exposes cadences and
+  dates, not indicators.
 - **Listing filters use `EXISTS`, never `NOT IN`.** On 280k indicators, `id NOT IN (SELECT
   DISTINCT indicator_id ...)` took 12 minutes and had to be cancelled, while the correlated
   `NOT EXISTS` answered in 0.9 s and `count(DISTINCT indicator_id)` on the sources side in
