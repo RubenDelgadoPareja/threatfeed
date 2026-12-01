@@ -39,5 +39,10 @@ app.conf.update(
             "schedule": timedelta(hours=settings.phishtank_interval_hours),
             "args": ("phishtank",),
         },
+        "blocklist_de": {
+            "task": "threatfeed.ingest_feed",
+            "schedule": timedelta(minutes=settings.blocklist_de_interval_minutes),
+            "args": ("blocklist_de",),
+        },
     },
 )

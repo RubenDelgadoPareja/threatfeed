@@ -12,8 +12,8 @@
 > normalizes and deduplicates them into PostgreSQL, and answers one question over a REST API:
 > **"Is this IP / domain / URL / hash known to be malicious? Who says so, and since when?"**
 
-**Status:** phases 1–3 complete, plus a third independent feed (PhishTank). See the
-[roadmap](#roadmap).
+**Status:** phases 1–3 complete, plus a third feed (PhishTank) and a fourth (Blocklist.de).
+See the [roadmap](#roadmap).
 
 ## Why
 
@@ -38,10 +38,11 @@ and organizes it. It does not scan, attack, or analyze malware.
 
 ```mermaid
 flowchart LR
-    subgraph feeds["Public feeds (abuse.ch + PhishTank)"]
+    subgraph feeds["Public feeds (abuse.ch + PhishTank + Blocklist.de)"]
         U[URLhaus CSV]
         T[ThreatFox CSV]
         P[PhishTank CSV]
+        B[Blocklist.de IP list]
     end
 
     subgraph ingest["Ingest · python -m threatfeed.ingest &lt;feed&gt;"]
@@ -51,15 +52,16 @@ flowchart LR
     U --> D
     T --> D
     P --> D
+    B --> D
     UP --> DB[("PostgreSQL<br/>indicators · ingest_runs")]
     DB --> API["FastAPI<br/>/check · /indicators · /stats · /health"]
     API --> SOC[Analyst / SOC tooling]
 ```
 
-1. **Ingest.** One ingestor per feed downloads and parses it (CSV, or a ZIP containing one),
-   skipping comment lines, normalizes each indicator (lowercase scheme and host, no trailing dot,
-   no default port or fragment) and upserts it. Every run is recorded in `ingest_runs` with
-   counters and status.
+1. **Ingest.** One ingestor per feed downloads and parses it (CSV, a ZIP containing one, or a
+   plain-text IP list), skipping comment lines, normalizes each indicator (lowercase scheme and
+   host, no trailing dot, no default port or fragment) and upserts it. Every run is recorded in
+   `ingest_runs` with counters and status.
 2. **Deduplicate.** An indicator's identity is the pair `(type, value)`, enforced by a unique
    constraint. Re-ingesting never creates duplicates: it updates `last_seen` and appends the new
    source. Ingestion is idempotent, so a crashed or repeated run is always safe to re-run.
@@ -88,7 +90,10 @@ skipped because the vocabulary is closed; they are counted in `rows_skipped`.
 reporting an indicator. Columns: `indicator_id` (FK, `ON DELETE CASCADE`), `feed`,
 `first_seen`, `last_seen`; primary key `(indicator_id, feed)`. Rows are upserted, never deleted
 implicitly: a truncated download must not wipe provenance, and the dumps are rolling windows
-(90 days for URLhaus, 6 months for ThreatFox), so absence does not mean the indicator is clean.
+(90 days for URLhaus, 6 months for ThreatFox, 48 hours for Blocklist.de), so absence does not
+mean the indicator is clean. Blocklist.de publishes no dates at all: its `first_seen` is when we
+first ingested the address and `last_seen` advances while it stays listed, never an invented
+start time. Its `raw` records `list` and `window_hours` so that limitation is visible.
 
 **`ingest_runs`**: `feed`, `started_at`, `finished_at`, `status` (`running`, `succeeded`,
 `failed`), `rows_read`, `rows_skipped`, `indicators_new`, `indicators_updated`, `error`. The
@@ -201,6 +206,7 @@ uv run alembic upgrade head                   # apply migrations
 uv run python -m threatfeed.ingest urlhaus    # URLhaus: ~60k URLs
 uv run python -m threatfeed.ingest threatfox  # ThreatFox: ~150k IOCs of every type
 uv run python -m threatfeed.ingest phishtank  # PhishTank: ~40k verified phishing URLs
+uv run python -m threatfeed.ingest blocklist_de  # Blocklist.de: ~24k IPs that attacked in 48 h
 uv run uvicorn threatfeed.main:app --reload   # API on http://localhost:8000 (docs at /docs)
 ```
 
@@ -211,9 +217,11 @@ docker compose up -d --build                  # db, redis, api, worker and beat
 ```
 
 The API is on `http://localhost:8000`. Beat schedules URLhaus every 60 minutes, ThreatFox
-daily at 00:30 UTC (the export quota resets at 00:00) and PhishTank every 6 hours. All are
-configurable in `.env` through `URLHAUS_INTERVAL_MINUTES`, `THREATFOX_SCHEDULE_HOUR`,
-`THREATFOX_SCHEDULE_MINUTE` and `PHISHTANK_INTERVAL_HOURS`. The worker and Beat share `.cache/`
+daily at 00:30 UTC (the export quota resets at 00:00), PhishTank every 6 hours and Blocklist.de
+every 60 minutes. All are configurable in `.env` through `URLHAUS_INTERVAL_MINUTES`,
+`THREATFOX_SCHEDULE_HOUR`, `THREATFOX_SCHEDULE_MINUTE`, `PHISHTANK_INTERVAL_HOURS` and
+`BLOCKLIST_DE_INTERVAL_MINUTES`. Blocklist.de needs no key and regenerates its list every 30
+minutes, so the hourly download stays well under that cadence. The worker and Beat share `.cache/`
 through a bind mount, so the ThreatFox ZIP and GeoIP files are reused inside the containers. The
 `/check` cache TTL is `CHECK_CACHE_TTL_SECONDS` (300 by default) and the API limits are
 `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_LOGS_PER_MINUTE` (120/5). For local development you can run
@@ -258,8 +266,8 @@ through the same reader and only changes the paths.
 Today three ingestors run end to end, the distributed stack schedules them through Celery, the
 API serves `/check`, `/indicators`, `/stats`, `/analyze/logs` and `/health`, IPs carry country
 and ASN, `/check` is cached with versioned invalidation, the API requires hashed API keys and is
-rate limited, and CI lints, tests and builds on every change. The three sources are URLhaus,
-ThreatFox and PhishTank.
+rate limited, and CI lints, tests and builds on every change. The four sources are URLhaus,
+ThreatFox, PhishTank and Blocklist.de.
 
 Development:
 
@@ -364,6 +372,8 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
   - [x] Rate limiting.
 - [x] **Extensions.**
   - [x] Third independent feed: PhishTank (verified online phishing URLs, every 6 h).
+  - [x] Fourth feed: Blocklist.de (independent operator, IPs that attacked in the last 48 h,
+    every 60 min).
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -423,6 +433,13 @@ Short version; detailed notes will grow with the project.
   Cisco Talos/OpenDNS, provides verified online phishing URLs with submission and verification
   dates, and is published under CC BY-SA 2.5. Only rows with `verified=yes` and `online=yes` are
   accepted; non-compliant rows are malformed, not silently imported.
+- **Blocklist.de adds corroboration from a different operator, with no invented dates.** Its
+  `all.txt` lists addresses that attacked a partner in the last 48 hours — a different category
+  from botnet C2s — so agreement between feeds means agreement between operators. The list has
+  no dates: `first_seen` is the ingestion timestamp and `last_seen` advances while the address
+  stays listed, rather than estimating a 48-hour-old start. Leaving the list stops its freshness
+  from advancing; nothing is deleted, matching the other rolling-window feeds. Plain text is
+  wrapped as a one-column CSV so batching, upserts and the malformed-row guard stay shared.
 - **The 2048-character value cap is enforced at ingestion.** The API and `classify_indicator`
   already treat 2048 as the maximum; the shared ingestor now skips longer feed values instead of
   letting them hit PostgreSQL's btree row limit. PhishTank contributes a handful of very long
