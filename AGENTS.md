@@ -5,7 +5,8 @@ Repo-level instructions for coding agents working on ThreatFeed.
 ## Branches and PRs
 
 `develop` is protected: the `Lint`, `Tests` and `Docker image` checks must pass
-before a merge, and direct pushes are rejected. Commit on a feature branch
+before a merge, and direct pushes are rejected — for admins too, so a token
+acting as the owner is bound by the same rule. Commit on a feature branch
 (`git checkout -b <topic>`), push it, open a PR with `gh` and let CI go green
 before merging. Pushing straight to `develop` wastes a round trip: GitHub will
 refuse it.
