@@ -74,7 +74,8 @@ def test_analyze_logs_summarizes_matches(
     request = matches["http://bad.example/payload"]
     assert (request["hits"], request["first_line"], request["last_line"]) == (1, 2, 2)
     assert request["matched_on"] == ["request"]
-    assert request["indicator"]["confidence"]["score"] == 80
+    # threatfox and urlhaus are both abuse.ch: one operator, so the score stays at 50.
+    assert request["indicator"]["confidence"]["score"] == 50
 
     referer = matches["http://evil.example/ref"]
     assert (referer["hits"], referer["first_line"], referer["last_line"]) == (2, 2, 4)
