@@ -19,6 +19,7 @@ class SourceEvidence:
 
     feed: str
     last_seen: datetime
+    listed: bool = True
 
 
 @dataclass(frozen=True)
@@ -31,23 +32,27 @@ class Confidence:
 def score_confidence(
     sources: Iterable[SourceEvidence], *, now: datetime | None = None
 ) -> Confidence:
-    """Score 0-100 from distinct feeds plus the freshness of the latest report.
+    """Score 0-100 from the feeds that still list the indicator, plus their freshness.
 
-    Counting feeds, not providers, is a deliberate v1 choice: both current feeds are abuse.ch,
-    so cross-provider weighting waits until a third, independent provider exists.
+    Only listed sources count: a feed that dropped the indicator no longer vouches for it.
+    Counting feeds, not providers, is a deliberate v1 choice; Blocklist.de is independent of
+    abuse.ch, so cross-feed agreement already means cross-operator agreement for many rows.
     """
     evidence = list(sources)
     current = now or datetime.now(UTC)
-    distinct_feeds = {source.feed for source in evidence}
-    count = len(distinct_feeds)
-
-    if count == 0:
+    if not evidence:
         return Confidence(score=0, level="low", reasons=("no sources",))
+
+    listed = [source for source in evidence if source.listed]
+    if not listed:
+        return Confidence(score=0, level="low", reasons=("no feed lists it anymore",))
+
+    count = len({source.feed for source in listed})
 
     base = {1: 40, 2: 70}.get(count, MANY_SOURCES_SCORE)
     reasons = ["1 source" if count == 1 else f"{count} sources agree"]
 
-    latest = max(source.last_seen for source in evidence)
+    latest = max(source.last_seen for source in listed)
     age_days = max(0, (current - latest).days)
     if age_days <= FRESH_DAYS:
         bonus = FRESH_BONUS
@@ -58,6 +63,10 @@ def score_confidence(
     else:
         bonus = 0
         reasons.append(f"stale: last seen {age_days} days ago")
+
+    unlisted = len(evidence) - len(listed)
+    if unlisted:
+        reasons.append(f"{unlisted} no longer listed")
 
     score = min(100, base + bonus)
     return Confidence(score=score, level=_level(score), reasons=tuple(reasons))

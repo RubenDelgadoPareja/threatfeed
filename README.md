@@ -88,12 +88,17 @@ skipped because the vocabulary is closed; they are counted in `rows_skipped`.
 
 **`indicator_sources`**: provenance per feed, so "who says so" survives a feed that stops
 reporting an indicator. Columns: `indicator_id` (FK, `ON DELETE CASCADE`), `feed`,
-`first_seen`, `last_seen`; primary key `(indicator_id, feed)`. Rows are upserted, never deleted
-implicitly: a truncated download must not wipe provenance, and the dumps are rolling windows
-(90 days for URLhaus, 6 months for ThreatFox, 48 hours for Blocklist.de), so absence does not
-mean the indicator is clean. Blocklist.de publishes no dates at all: its `first_seen` is when we
-first ingested the address and `last_seen` advances while it stays listed, never an invented
-start time. Its `raw` records `list` and `window_hours` so that limitation is visible.
+`first_seen`, `last_seen`, `listed`, `last_listed_run_id`; primary key `(indicator_id, feed)`.
+Rows are upserted, never deleted implicitly: a truncated download must not wipe provenance, and
+the exports are not equivalent — URLhaus `recent.csv` is a rolling recent window, ThreatFox's
+full export is cumulative, Blocklist.de keeps 48 hours — so absence does not mean the indicator
+is clean, only that it is no longer listed. `listed` records exactly that: it is true when the
+indicator appeared in the feed's latest **successful, complete** export, recomputed when such a
+run finishes. `last_seen` is a different thing: the feed's own reported activity date.
+
+Blocklist.de publishes no dates at all: its `first_seen` is when we first ingested the address
+and `last_seen` advances while it stays listed, never an invented start time. Its `raw` records
+`list` and `window_hours` so that limitation is visible.
 
 **`ingest_runs`**: `feed`, `started_at`, `finished_at`, `status` (`running`, `succeeded`,
 `failed`), `rows_read`, `rows_skipped`, `indicators_new`, `indicators_updated`, `error`. The
@@ -121,10 +126,15 @@ rules used at ingestion; it returns **404** when the value is valid but unknown 
 cannot be classified. `/indicators` returns `{items, total, limit, offset}` (default 50, max 200,
 newest first), and `/stats` returns `{total, by_type, by_source}` with every type present.
 
-Both indicator endpoints include `confidence: {score, level, reasons}`: how many distinct feeds
-report the indicator plus how fresh the latest report is. It is computed on read, never stored.
-They also include `geo: {country_code, country_name, asn, as_org}` for enriched IP indicators,
-and `null` for everything else.
+Both indicator endpoints include `confidence: {score, level, reasons}`: how many feeds still
+list the indicator plus how fresh their latest report is. It is computed on read, never stored.
+They also include `listed` (top-level and per source): whether the indicator appeared in each
+feed's latest successful export. An indicator that every feed has dropped still answers 200 —
+it is history, not a deletion — with `listed: false` and confidence 0, reason
+`no feed lists it anymore`. Only complete, successful runs change `listed`: a failed or
+`--limit`ed run proves nothing about the rows it never reached. Responses also include
+`geo: {country_code, country_name, asn, as_org}` for enriched IP indicators, and `null` for
+everything else.
 
 Every endpoint except `/health` requires a bearer key:
 
@@ -374,6 +384,8 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
   - [x] Third independent feed: PhishTank (verified online phishing URLs, every 6 h).
   - [x] Fourth feed: Blocklist.de (independent operator, IPs that attacked in the last 48 h,
     every 60 min).
+  - [x] Indicator lifecycle: `listed` per source from the latest successful export, with
+    delisted indicators scoring 0 instead of staying malicious forever.
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -440,6 +452,15 @@ Short version; detailed notes will grow with the project.
   stays listed, rather than estimating a 48-hour-old start. Leaving the list stops its freshness
   from advancing; nothing is deleted, matching the other rolling-window feeds. Plain text is
   wrapped as a one-column CSV so batching, upserts and the malformed-row guard stay shared.
+- **"Still listed" is presence in the latest successful export, not a TTL.** Feeds define their
+  own windows (Blocklist.de 48 h, URLhaus `recent.csv`, cumulative ThreatFox), so deriving
+  activity from `last_seen` would invent semantics: for three feeds that column is the feed's
+  reported activity date, not presence. Each source therefore records which run last saw it, and
+  one `UPDATE` per feed at the end of a successful run recomputes `listed`. Failed or limited
+  runs change nothing, so a broken download cannot delist the store, and nothing is ever deleted.
+- **Confidence counts only sources that still list the indicator.** A dropped source no longer
+  vouches for it; when no feed lists it anymore the score is 0 with an explicit reason, while
+  the row and its provenance remain queryable for forensics.
 - **The 2048-character value cap is enforced at ingestion.** The API and `classify_indicator`
   already treat 2048 as the maximum; the shared ingestor now skips longer feed values instead of
   letting them hit PostgreSQL's btree row limit. PhishTank contributes a handful of very long

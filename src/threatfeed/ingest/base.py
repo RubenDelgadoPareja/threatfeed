@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import func, literal_column
+from sqlalchemy import func, literal_column, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -73,6 +73,8 @@ class BaseIngestor:
 
         with track_run(self.session, self.feed) as run, self.open_rows() as rows:
             self.ingest_rows(rows, run, limit=limit)
+            if limit is None:
+                self._refresh_listing(run)
 
         logger.info(
             "ingested %s: %d read, %d skipped, %d new, %d updated",
@@ -133,7 +135,7 @@ class BaseIngestor:
     def _store(self, run: IngestRun, batch: list[ParsedIndicator]) -> None:
         for item in batch:
             indicator_id, inserted = self._upsert_indicator(item)
-            self._upsert_source(indicator_id, item)
+            self._upsert_source(indicator_id, item, run.id)
             if item.type is IndicatorType.IP and self.geoip is not None:
                 info = self.geoip.lookup(item.value)
                 if info is not None:
@@ -165,21 +167,41 @@ class BaseIngestor:
         indicator_id, inserted = self.session.execute(statement).one()
         return indicator_id, inserted
 
-    def _upsert_source(self, indicator_id: uuid.UUID, item: ParsedIndicator) -> None:
+    def _upsert_source(
+        self, indicator_id: uuid.UUID, item: ParsedIndicator, run_id: uuid.UUID
+    ) -> None:
         insert = pg_insert(IndicatorSource).values(
             indicator_id=indicator_id,
             feed=self.feed,
             first_seen=item.first_seen,
             last_seen=item.last_seen,
+            # A new row is not listed until the run that saw it finishes successfully.
+            last_listed_run_id=run_id,
+            listed=False,
         )
         statement = insert.on_conflict_do_update(
             index_elements=[IndicatorSource.indicator_id, IndicatorSource.feed],
             set_={
                 "first_seen": func.least(IndicatorSource.first_seen, insert.excluded.first_seen),
                 "last_seen": func.greatest(IndicatorSource.last_seen, insert.excluded.last_seen),
+                # Keep the current `listed` value until the run completes; only its id moves.
+                "last_listed_run_id": run_id,
             },
         )
         self.session.execute(statement)
+
+    def _refresh_listing(self, run: IngestRun) -> None:
+        """Mark which of this feed's sources appeared in the export that just finished.
+
+        Only a complete, successful run may delist anything: a limited run is not the whole
+        export, and a failed one proves nothing about the rows it never reached.
+        """
+        self.session.execute(
+            update(IndicatorSource)
+            .where(IndicatorSource.feed == self.feed)
+            .values(listed=(IndicatorSource.last_listed_run_id == run.id))
+        )
+        self.session.commit()
 
     def _check_unexpected_ratio(self, run: IngestRun, unexpected: int) -> None:
         """Known unsupported types may be skipped; malformed rows signal a format change."""

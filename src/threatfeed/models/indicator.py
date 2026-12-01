@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -73,7 +74,9 @@ class IndicatorSource(Base):
     """Provenance per feed, with its own freshness.
 
     Rows are upserted when a feed reports the indicator and never deleted implicitly: a
-    truncated download must not wipe provenance. "Still reported" is answered by `last_seen`.
+    truncated download must not wipe provenance. `last_seen` is the feed's own activity date;
+    `listed` answers a different question, whether the indicator appeared in the latest
+    successful export of that feed.
     """
 
     __tablename__ = "indicator_sources"
@@ -87,6 +90,16 @@ class IndicatorSource(Base):
     feed: Mapped[str] = mapped_column(String(64), primary_key=True)
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Presence in the latest *successful* export of this feed, recomputed when a full run
+    # finishes. A feed that expires its indicators (Blocklist.de after 48 h) therefore stops
+    # listing them, while a cumulative export keeps listing them, which is the truth.
+    listed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # Which run last saw it, so a failed or limited run cannot delist anything.
+    last_listed_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ingest_runs.id"), nullable=True
+    )
 
     indicator: Mapped[Indicator] = relationship(back_populates="sources")
 

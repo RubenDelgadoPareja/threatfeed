@@ -17,6 +17,8 @@ class IndicatorSourceOut(BaseModel):
     feed: str
     first_seen: datetime
     last_seen: datetime
+    # Whether this feed still lists the indicator in its latest successful export.
+    listed: bool
 
 
 class ConfidenceOut(BaseModel):
@@ -51,9 +53,16 @@ class IndicatorOut(BaseModel):
 
     @computed_field
     @property
+    def listed(self) -> bool:
+        """True while at least one feed still lists the indicator."""
+        return any(source.listed for source in self.sources)
+
+    @computed_field
+    @property
     def confidence(self) -> ConfidenceOut:
         evidence = [
-            SourceEvidence(feed=source.feed, last_seen=source.last_seen) for source in self.sources
+            SourceEvidence(feed=source.feed, last_seen=source.last_seen, listed=source.listed)
+            for source in self.sources
         ]
         result = score_confidence(evidence)
         return ConfidenceOut(score=result.score, level=result.level, reasons=list(result.reasons))
