@@ -304,6 +304,10 @@ request: `lint` (lock file, ruff check, ruff format), `test` (migrations, `alemb
 pytest against PostgreSQL 18) and `docker` (compose validation and image build, no push).
 Dependabot opens one grouped weekly PR for action updates.
 
+`develop` is protected: `Lint`, `Tests` and `Docker image` must pass before a merge, history
+stays linear (squash or rebase merges), and direct pushes are rejected. Work on a branch and
+open a pull request; an admin can still bypass in an emergency.
+
 ## Deployment
 
 Compose publishes only what cannot stay private: the API, PostgreSQL and Redis bind to
