@@ -101,7 +101,7 @@ def test_unlisted_sources_do_not_count_as_agreement() -> None:
     result = score_confidence(evidence, now=NOW)
 
     assert result.score == 50
-    assert result.reasons[0] == "1 source"
+    assert result.reasons[0] == "1 operator"
 
 
 def test_nothing_listed_scores_zero() -> None:
@@ -117,7 +117,7 @@ def test_nothing_listed_scores_zero() -> None:
 def test_evidence_defaults_to_listed() -> None:
     evidence = [
         SourceEvidence(feed="urlhaus", last_seen=NOW - timedelta(days=1)),
-        SourceEvidence(feed="threatfox", last_seen=NOW - timedelta(days=1)),
+        SourceEvidence(feed="blocklist_de", last_seen=NOW - timedelta(days=1)),
     ]
 
     assert score_confidence(evidence, now=NOW).score == 80

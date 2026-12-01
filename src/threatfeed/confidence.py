@@ -9,8 +9,22 @@ RECENT_DAYS = 30
 FRESH_BONUS = 10
 RECENT_BONUS = 5
 HIGH_THRESHOLD = 80
-MEDIUM_THRESHOLD = 50
+# 60, not 50: a single operator caps at 50 even when fresh, so "medium" and "high" can only
+# mean that independent operators agree. Measured on 2026-12-01 (docs/analysis): 99.74 % of
+# indicators have one listed source, so a 50 threshold made "medium" mean "recent".
+MEDIUM_THRESHOLD = 60
 MANY_SOURCES_SCORE = 90
+
+# Who publishes each feed. Agreement is priced across operators, not feeds: the abuse.ch feeds
+# share methodology and blind spots, so two of them are one voice. Keep in sync with the
+# registry in `threatfeed.ingest.runner`; a test enforces it. Unknown feeds count as their own
+# operator, which is the conservative reading of an unregistered source.
+OPERATORS = {
+    "urlhaus": "abuse.ch",
+    "threatfox": "abuse.ch",
+    "blocklist_de": "blocklist.de",
+    "phishtank": "phishtank",
+}
 
 
 @dataclass(frozen=True)
@@ -32,11 +46,13 @@ class Confidence:
 def score_confidence(
     sources: Iterable[SourceEvidence], *, now: datetime | None = None
 ) -> Confidence:
-    """Score 0-100 from the feeds that still list the indicator, plus their freshness.
+    """Score 0-100 from the operators that still list the indicator, plus their freshness.
 
-    Only listed sources count: a feed that dropped the indicator no longer vouches for it.
-    Counting feeds, not providers, is a deliberate v1 choice; Blocklist.de is independent of
-    abuse.ch, so cross-feed agreement already means cross-operator agreement for many rows.
+    Only listed sources count: a feed that dropped the indicator no longer vouches for it. The
+    base comes from distinct *operators* (see `OPERATORS`), so 40/70/90 mean one/two/three
+    independent voices, and levels at 60/80 reserve "medium" and "high" for cross-operator
+    agreement. With 99.7 % of the store single-source, anything else would sell recency as
+    corroboration; freshness is priced inside the level instead.
     """
     evidence = list(sources)
     current = now or datetime.now(UTC)
@@ -47,10 +63,11 @@ def score_confidence(
     if not listed:
         return Confidence(score=0, level="low", reasons=("no feed lists it anymore",))
 
-    count = len({source.feed for source in listed})
+    operators = {OPERATORS.get(source.feed, source.feed) for source in listed}
+    count = len(operators)
 
     base = {1: 40, 2: 70}.get(count, MANY_SOURCES_SCORE)
-    reasons = ["1 source" if count == 1 else f"{count} sources agree"]
+    reasons = ["1 operator" if count == 1 else f"{count} operators agree"]
 
     latest = max(source.last_seen for source in listed)
     age_days = max(0, (current - latest).days)

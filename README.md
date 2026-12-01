@@ -131,10 +131,16 @@ page. `/stats` returns `{total, listed, by_type, by_source, listed_by_source}` w
 present: `by_source` counts all provenance rows, `listed` the indicators some feed still lists,
 and `listed_by_source` only the source rows still listed by each feed.
 
-Both indicator endpoints include `confidence: {score, level, reasons}`: how many feeds still
-list the indicator plus how fresh their latest report is. It is computed on read, never stored.
-They also include `listed` (top-level and per source): whether the indicator appeared in each
-feed's latest successful export. An indicator that every feed has dropped still answers 200 —
+Both indicator endpoints include `confidence: {score, level, reasons}`: how many **independent
+operators** still list the indicator (40/70/90 for one/two/three, all abuse.ch feeds counting
+as one voice) plus a freshness bonus (+10 within 7 days, +5 within 30). Levels are
+`low`/`medium`/`high` at 60/80, so a single source can never reach `medium`, whatever its
+freshness: `medium` and `high` are reserved for cross-operator agreement. It is computed on
+read, never stored, and the measurements behind these numbers are in
+`docs/analysis/confidence-calibration-2026-12-01.md`: 99.74 % of the store has a single listed
+source, so anything else would sell recency as corroboration. They also include `listed`
+(top-level and per source): whether the indicator appeared in each feed's latest successful
+export. An indicator that every feed has dropped still answers 200 —
 it is history, not a deletion — with `listed: false` and confidence 0, reason
 `no feed lists it anymore`. Only complete, successful runs change `listed`: a failed or
 `--limit`ed run proves nothing about the rows it never reached. Responses also include
@@ -403,6 +409,8 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
     delisted indicators scoring 0 instead of staying malicious forever.
   - [x] Ingestion observability: public `/health/feeds` with per-feed staleness and stalled-run
     detection.
+  - [x] Confidence recalibrated from measurement: operator-based agreement, levels at 60/80
+    (`docs/analysis/confidence-calibration-2026-12-01.md`).
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -475,9 +483,14 @@ Short version; detailed notes will grow with the project.
   reported activity date, not presence. Each source therefore records which run last saw it, and
   one `UPDATE` per feed at the end of a successful run recomputes `listed`. Failed or limited
   runs change nothing, so a broken download cannot delist the store, and nothing is ever deleted.
-- **Confidence counts only sources that still list the indicator.** A dropped source no longer
-  vouches for it; when no feed lists it anymore the score is 0 with an explicit reason, while
-  the row and its provenance remain queryable for forensics.
+- **Confidence counts operators that still list the indicator, not feeds.** A dropped source no
+  longer vouches for it, and the abuse.ch feeds share methodology and blind spots, so two of
+  them are one voice. Measured on the live store (`docs/analysis/`): 99.74 % of indicators have
+  one listed source, 412 of the 461 "high" scores were two abuse.ch feeds, and the 3+ feeds tier
+  never fired. With levels at 60/80, a single source caps at `low` and `medium`/`high` can only
+  mean independent operators agreeing — honest scarcity instead of recency dressed up as
+  corroboration. Per-feed reliability weights wait for a labelled set or a persistence study on
+  `listed` history.
 - **Staleness is measured against each feed's own cadence, and dead runs are reported, not
   rewritten.** `/health/feeds` derives expectations from the Beat schedule itself (three missed
   cadences = stale), so adding a feed does not require a second threshold to maintain. A

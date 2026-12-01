@@ -23,7 +23,7 @@ def test_check_normalizes_urls_and_returns_provenance(
     assert sources["feodotracker"]["last_seen"].startswith("2026-03-05")
     assert body["confidence"]["score"] == 70
     assert body["confidence"]["level"] == "medium"
-    assert "2 sources agree" in body["confidence"]["reasons"]
+    assert "2 operators agree" in body["confidence"]["reasons"]
     assert body["geo"] is None
     assert "raw" not in body
 
