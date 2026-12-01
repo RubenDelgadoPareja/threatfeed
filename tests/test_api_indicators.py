@@ -128,6 +128,7 @@ def test_stats_cover_every_type_and_source(
     assert response.status_code == 200
     assert response.json() == {
         "total": 3,
+        "listed": 3,
         "by_type": {
             "ip": 1,
             "domain": 1,
@@ -136,6 +137,7 @@ def test_stats_cover_every_type_and_source(
             "hash_md5": 0,
         },
         "by_source": {"feodotracker": 2, "urlhaus": 2},
+        "listed_by_source": {"feodotracker": 2, "urlhaus": 2},
     }
 
 

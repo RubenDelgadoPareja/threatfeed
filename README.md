@@ -116,7 +116,7 @@ and hash.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /check?value=...` | Is this indicator known? Returns type, sources, dates and confidence |
-| `GET /indicators?type=&limit=&offset=` | Paginated listing, optionally filtered by type |
+| `GET /indicators?type=&listed=&limit=&offset=` | Paginated listing, optionally filtered by type and by listing |
 | `GET /stats` | Totals per type and per source |
 | `POST /analyze/logs` | Match an nginx `combined` access log against the store |
 | `GET /health` | Liveness check |
@@ -124,7 +124,11 @@ and hash.
 `/check` infers the type (IP, domain, URL, MD5 or SHA256) and normalizes the value with the same
 rules used at ingestion; it returns **404** when the value is valid but unknown and **422** when it
 cannot be classified. `/indicators` returns `{items, total, limit, offset}` (default 50, max 200,
-newest first), and `/stats` returns `{total, by_type, by_source}` with every type present.
+newest first). `listed=true` keeps indicators some feed still lists and `listed=false` those every
+feed dropped; omitting it returns everything, and the filter applies to `total` as well as to the
+page. `/stats` returns `{total, listed, by_type, by_source, listed_by_source}` with every type
+present: `by_source` counts all provenance rows, `listed` the indicators some feed still lists,
+and `listed_by_source` only the source rows still listed by each feed.
 
 Both indicator endpoints include `confidence: {score, level, reasons}`: how many feeds still
 list the indicator plus how fresh their latest report is. It is computed on read, never stored.
@@ -461,6 +465,10 @@ Short version; detailed notes will grow with the project.
 - **Confidence counts only sources that still list the indicator.** A dropped source no longer
   vouches for it; when no feed lists it anymore the score is 0 with an explicit reason, while
   the row and its provenance remain queryable for forensics.
+- **Listing filters use `EXISTS`, never `NOT IN`.** On 280k indicators, `id NOT IN (SELECT
+  DISTINCT indicator_id ...)` took 12 minutes and had to be cancelled, while the correlated
+  `NOT EXISTS` answered in 0.9 s and `count(DISTINCT indicator_id)` on the sources side in
+  0.3 s. Query shapes are measured against the real store, not assumed.
 - **The 2048-character value cap is enforced at ingestion.** The API and `classify_indicator`
   already treat 2048 as the maximum; the shared ingestor now skips longer feed values instead of
   letting them hit PostgreSQL's btree row limit. PhishTank contributes a handful of very long

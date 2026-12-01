@@ -16,7 +16,7 @@ from threatfeed.api.auth import default_rate_limit
 from threatfeed.cache import CheckCache, get_check_cache
 from threatfeed.classification import MAX_VALUE_LENGTH, InvalidIndicator, classify_indicator
 from threatfeed.db.session import get_db
-from threatfeed.models import Indicator, IndicatorType
+from threatfeed.models import Indicator, IndicatorSource, IndicatorType
 from threatfeed.schemas.indicator import IndicatorOut, IndicatorPage
 
 logger = logging.getLogger(__name__)
@@ -69,9 +69,22 @@ def list_indicators(
     indicator_type: Annotated[IndicatorType | None, Query(alias="type")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    listed: Annotated[bool | None, Query()] = None,
 ) -> IndicatorPage:
-    """Paginated listing, newest first, optionally filtered by type."""
+    """Paginated listing, newest first, optionally filtered by type and by listing.
+
+    `listed=true` keeps indicators some feed still lists; `false` keeps those every feed has
+    dropped. Omitting it returns everything, so existing callers see no change.
+    """
     filters = [] if indicator_type is None else [Indicator.type == indicator_type]
+    if listed is not None:
+        # EXISTS / NOT EXISTS, not IN / NOT IN: on 280k indicators PostgreSQL evaluates the
+        # NOT IN subquery per row, while the correlated form is answered by the source PK.
+        listed_source = select(IndicatorSource.indicator_id).where(
+            IndicatorSource.indicator_id == Indicator.id,
+            IndicatorSource.listed.is_(True),
+        )
+        filters.append(listed_source.exists() if listed else ~listed_source.exists())
 
     total = db.scalar(select(func.count()).select_from(Indicator).where(*filters)) or 0
     items = db.scalars(

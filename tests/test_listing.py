@@ -170,3 +170,63 @@ def test_check_on_a_delisted_indicator(api_client, db_session: Session) -> None:
         "level": "low",
         "reasons": ["no feed lists it anymore"],
     }
+
+
+def _indicator(db_session: Session, value: str, *sources: tuple[str, bool]) -> None:
+    indicator = Indicator(
+        type=IndicatorType.IP,
+        value=value,
+        first_seen=NOW,
+        last_seen=NOW,
+        raw={},
+        sources=[
+            IndicatorSource(feed=feed, first_seen=NOW, last_seen=NOW, listed=listed)
+            for feed, listed in sources
+        ],
+    )
+    db_session.add(indicator)
+    db_session.commit()
+
+
+def test_indicators_can_be_filtered_by_listing(api_client, db_session: Session) -> None:
+    _indicator(db_session, "1.1.1.1", ("urlhaus", True))
+    _indicator(db_session, "2.2.2.2", ("blocklist_de", False))
+    _indicator(db_session, "3.3.3.3", ("urlhaus", False), ("threatfox", True))
+
+    everything = api_client.get("/indicators").json()
+    assert everything["total"] == 3
+
+    listed = api_client.get("/indicators", params={"listed": "true"}).json()
+    assert listed["total"] == 2
+    assert {item["value"] for item in listed["items"]} == {"1.1.1.1", "3.3.3.3"}
+
+    unlisted = api_client.get("/indicators", params={"listed": "false"}).json()
+    assert unlisted["total"] == 1
+    assert unlisted["items"][0]["value"] == "2.2.2.2"
+
+
+def test_the_filter_applies_to_the_total_and_the_page(api_client, db_session: Session) -> None:
+    for n in range(3):
+        _indicator(db_session, f"10.0.0.{n}", ("urlhaus", True))
+    _indicator(db_session, "10.0.0.9", ("blocklist_de", False))
+
+    page = api_client.get("/indicators", params={"listed": "true", "limit": 2, "offset": 2}).json()
+
+    assert page["total"] == 3
+    assert (page["limit"], page["offset"]) == (2, 2)
+    assert len(page["items"]) == 1
+
+
+def test_stats_separate_listed_indicators_from_listed_sources(
+    api_client, db_session: Session
+) -> None:
+    _indicator(db_session, "1.1.1.1", ("urlhaus", True), ("threatfox", False))
+    _indicator(db_session, "2.2.2.2", ("urlhaus", False))
+    _indicator(db_session, "3.3.3.3", ("blocklist_de", True))
+
+    body = api_client.get("/stats").json()
+
+    assert body["total"] == 3
+    assert body["listed"] == 2
+    assert body["listed_by_source"] == {"urlhaus": 1, "blocklist_de": 1, "threatfox": 0}
+    assert body["by_source"] == {"urlhaus": 2, "threatfox": 1, "blocklist_de": 1}

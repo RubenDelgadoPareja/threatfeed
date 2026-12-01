@@ -29,4 +29,29 @@ def get_stats(db: Annotated[Session, Depends(get_db)]) -> StatsOut:
     )
     by_source = {feed: count for feed, count in source_counts}
 
-    return StatsOut(total=total, by_type=by_type, by_source=by_source)
+    # `by_source` counts provenance rows; `listed` counts indicators, and `listed_by_source`
+    # only the rows where that feed still lists them. Feeds with nothing listed report zero.
+    # Counting distinct ids on the sources side avoids joining 280k indicators for a total.
+    listed = (
+        db.scalar(
+            select(func.count(func.distinct(IndicatorSource.indicator_id))).where(
+                IndicatorSource.listed.is_(True)
+            )
+        )
+        or 0
+    )
+    listed_counts = db.execute(
+        select(IndicatorSource.feed, func.count())
+        .where(IndicatorSource.listed.is_(True))
+        .group_by(IndicatorSource.feed)
+    )
+    listed_by_source = dict.fromkeys(by_source, 0)
+    listed_by_source.update(dict(listed_counts.all()))
+
+    return StatsOut(
+        total=total,
+        listed=listed,
+        by_type=by_type,
+        by_source=by_source,
+        listed_by_source=listed_by_source,
+    )
