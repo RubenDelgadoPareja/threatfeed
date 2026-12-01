@@ -305,8 +305,9 @@ pytest against PostgreSQL 18) and `docker` (compose validation and image build, 
 Dependabot opens one grouped weekly PR for action updates.
 
 `develop` is protected: `Lint`, `Tests` and `Docker image` must pass before a merge, history
-stays linear (squash or rebase merges), and direct pushes are rejected. Work on a branch and
-open a pull request; an admin can still bypass in an emergency.
+stays linear (squash or rebase merges), and direct pushes are rejected — for admins too. Work
+on a branch and open a pull request; the only bypass is editing the branch protection settings,
+which shows up as an audited change.
 
 ## Deployment
 
