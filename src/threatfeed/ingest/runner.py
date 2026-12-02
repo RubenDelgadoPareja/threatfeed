@@ -6,6 +6,7 @@ from threatfeed.config import Settings
 from threatfeed.geoip import GeoLookup
 from threatfeed.ingest.base import BaseIngestor
 from threatfeed.ingest.blocklist_de import BlocklistDeIngestor
+from threatfeed.ingest.certpl import CertPlIngestor
 from threatfeed.ingest.errors import IngestError
 from threatfeed.ingest.locking import release_lock, try_lock
 from threatfeed.ingest.phishtank import PhishTankIngestor
@@ -14,6 +15,7 @@ from threatfeed.ingest.urlhaus import URLHausIngestor
 
 FEEDS: dict[str, type[BaseIngestor]] = {
     "blocklist_de": BlocklistDeIngestor,
+    "certpl": CertPlIngestor,
     "phishtank": PhishTankIngestor,
     "threatfox": ThreatFoxIngestor,
     "urlhaus": URLHausIngestor,

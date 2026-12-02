@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     urlhaus_interval_minutes: int = Field(default=60, ge=1)
     blocklist_de_interval_minutes: int = Field(default=60, ge=1)
     phishtank_interval_hours: int = Field(default=6, ge=1)
+    certpl_interval_hours: int = Field(default=6, ge=1)
     threatfox_schedule_hour: int = Field(default=0, ge=0, le=23)
     threatfox_schedule_minute: int = Field(default=30, ge=0, le=59)
 

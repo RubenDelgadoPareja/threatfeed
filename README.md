@@ -38,11 +38,12 @@ and organizes it. It does not scan, attack, or analyze malware.
 
 ```mermaid
 flowchart LR
-    subgraph feeds["Public feeds (abuse.ch + PhishTank + Blocklist.de)"]
+    subgraph feeds["Public feeds (abuse.ch + PhishTank + Blocklist.de + CERT.pl)"]
         U[URLhaus CSV]
         T[ThreatFox CSV]
         P[PhishTank CSV]
         B[Blocklist.de IP list]
+        C[CERT.pl domain registry]
     end
 
     subgraph ingest["Ingest · python -m threatfeed.ingest &lt;feed&gt;"]
@@ -53,6 +54,7 @@ flowchart LR
     T --> D
     P --> D
     B --> D
+    C --> D
     UP --> DB[("PostgreSQL<br/>indicators · ingest_runs")]
     DB --> API["FastAPI<br/>/check · /indicators · /stats · /health"]
     API --> SOC[Analyst / SOC tooling]
@@ -98,7 +100,11 @@ run finishes. `last_seen` is a different thing: the feed's own reported activity
 
 Blocklist.de publishes no dates at all: its `first_seen` is when we first ingested the address
 and `last_seen` advances while it stays listed, never an invented start time. Its `raw` records
-`list` and `window_hours` so that limitation is visible.
+`list` and `window_hours` so that limitation is visible. CERT.pl's registry works the other way
+around: `first_seen` is the real registration date from the registry, while `last_seen` is the
+ingestion time, because the registry asserts membership, not activity. Rows already struck out
+(`DataWykreslenia`) are never ingested, and a stored domain that leaves the registry unlists
+through the usual presence semantics.
 
 **`ingest_runs`**: `feed`, `started_at`, `finished_at`, `status` (`running`, `succeeded`,
 `failed`), `rows_read`, `rows_skipped`, `indicators_new`, `indicators_updated`, `error`. The
@@ -233,6 +239,7 @@ uv run python -m threatfeed.ingest urlhaus    # URLhaus: ~60k URLs
 uv run python -m threatfeed.ingest threatfox  # ThreatFox: ~150k IOCs of every type
 uv run python -m threatfeed.ingest phishtank  # PhishTank: ~40k verified phishing URLs
 uv run python -m threatfeed.ingest blocklist_de  # Blocklist.de: ~24k IPs that attacked in 48 h
+uv run python -m threatfeed.ingest certpl      # CERT.pl: ~128k phishing domains, dated
 uv run uvicorn threatfeed.main:app --reload   # API on http://localhost:8000 (docs at /docs)
 ```
 
@@ -243,11 +250,13 @@ docker compose up -d --build                  # db, redis, api, worker and beat
 ```
 
 The API is on `http://localhost:8000`. Beat schedules URLhaus every 60 minutes, ThreatFox
-daily at 00:30 UTC (the export quota resets at 00:00), PhishTank every 6 hours and Blocklist.de
-every 60 minutes. All are configurable in `.env` through `URLHAUS_INTERVAL_MINUTES`,
-`THREATFOX_SCHEDULE_HOUR`, `THREATFOX_SCHEDULE_MINUTE`, `PHISHTANK_INTERVAL_HOURS` and
-`BLOCKLIST_DE_INTERVAL_MINUTES`. Blocklist.de needs no key and regenerates its list every 30
-minutes, so the hourly download stays well under that cadence. The worker and Beat share `.cache/`
+daily at 00:30 UTC (the export quota resets at 00:00), PhishTank every 6 hours, Blocklist.de
+every 60 minutes and CERT.pl every 6 hours. All are configurable in `.env` through
+`URLHAUS_INTERVAL_MINUTES`, `THREATFOX_SCHEDULE_HOUR`, `THREATFOX_SCHEDULE_MINUTE`,
+`PHISHTANK_INTERVAL_HOURS`, `BLOCKLIST_DE_INTERVAL_MINUTES` and `CERTPL_INTERVAL_HOURS`.
+Blocklist.de needs no key and regenerates its list every 30
+minutes, so the hourly download stays well under that cadence. CERT.pl (CERT Polska / NASK)
+publishes its phishing domain registry openly with real registration dates; no key either. The worker and Beat share `.cache/`
 through a bind mount, so the ThreatFox ZIP and GeoIP files are reused inside the containers. The
 `/check` cache TTL is `CHECK_CACHE_TTL_SECONDS` (300 by default) and the API limits are
 `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_LOGS_PER_MINUTE` (120/5). For local development you can run
@@ -292,8 +301,8 @@ through the same reader and only changes the paths.
 Today three ingestors run end to end, the distributed stack schedules them through Celery, the
 API serves `/check`, `/indicators`, `/stats`, `/analyze/logs` and `/health`, IPs carry country
 and ASN, `/check` is cached with versioned invalidation, the API requires hashed API keys and is
-rate limited, and CI lints, tests and builds on every change. The four sources are URLhaus,
-ThreatFox, PhishTank and Blocklist.de.
+rate limited, and CI lints, tests and builds on every change. The five sources are URLhaus,
+ThreatFox, PhishTank, Blocklist.de and CERT.pl.
 
 Development:
 
@@ -411,6 +420,7 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
     detection.
   - [x] Confidence recalibrated from measurement: operator-based agreement, levels at 60/80
     (`docs/analysis/confidence-calibration-2026-12-01.md`).
+  - [x] Fifth feed: CERT.pl phishing domain registry (third operator, dated, every 6 h).
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -477,6 +487,17 @@ Short version; detailed notes will grow with the project.
   stays listed, rather than estimating a 48-hour-old start. Leaving the list stops its freshness
   from advancing; nothing is deleted, matching the other rolling-window feeds. Plain text is
   wrapped as a one-column CSV so batching, upserts and the malformed-row guard stay shared.
+- **The fifth feed is CERT.pl, after the alternatives proved dead or opaque.** DigitalSide's
+  "latest 7 days" lists had not been regenerated since October 2024; CyberCrimeTracker,
+  Phishing Army and CyberCure were unreachable; threatview.io publishes half a million domains
+  with no dates and unclear per-row provenance. CERT Polska's registry is an official CSIRT
+  feed, updated daily, with real registration and deregistration dates — the third independent
+  operator. Measured effect: cross-operator agreement went from 49 to 69 indicators, all of them
+  `high`, because a presence-dated feed makes every pair "seen today"; `medium` still only fills
+  when two operators agree on a row that is *not* fresh. Rows already struck out of the registry
+  are skipped rather than stored as malicious, and the export is downloaded whole before
+  parsing: upserting 128k rows keeps a streamed response open for minutes, and the registry
+  server drops it mid-transfer (learned the hard way at 69,500 rows).
 - **"Still listed" is presence in the latest successful export, not a TTL.** Feeds define their
   own windows (Blocklist.de 48 h, URLhaus `recent.csv`, cumulative ThreatFox), so deriving
   activity from `last_seen` would invent semantics: for three feeds that column is the feed's

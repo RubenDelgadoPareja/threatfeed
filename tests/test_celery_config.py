@@ -6,7 +6,7 @@ from threatfeed.celery_app import app
 def test_beat_schedule_covers_every_feed() -> None:
     schedule = app.conf.beat_schedule
 
-    assert set(schedule) == {"urlhaus", "threatfox", "phishtank", "blocklist_de"}
+    assert set(schedule) == {"urlhaus", "threatfox", "phishtank", "blocklist_de", "certpl"}
     assert schedule["urlhaus"]["args"] == ("urlhaus",)
     assert isinstance(schedule["urlhaus"]["schedule"], timedelta)
     assert schedule["threatfox"]["args"] == ("threatfox",)
@@ -14,6 +14,8 @@ def test_beat_schedule_covers_every_feed() -> None:
     assert isinstance(schedule["phishtank"]["schedule"], timedelta)
     assert schedule["blocklist_de"]["args"] == ("blocklist_de",)
     assert isinstance(schedule["blocklist_de"]["schedule"], timedelta)
+    assert schedule["certpl"]["args"] == ("certpl",)
+    assert isinstance(schedule["certpl"]["schedule"], timedelta)
 
 
 def test_celery_delivery_settings() -> None:

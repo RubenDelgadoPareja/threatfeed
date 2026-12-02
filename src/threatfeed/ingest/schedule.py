@@ -30,6 +30,11 @@ def build_beat_schedule(settings: Settings) -> dict:
             "schedule": timedelta(hours=settings.phishtank_interval_hours),
             "args": ("phishtank",),
         },
+        "certpl": {
+            "task": "threatfeed.ingest_feed",
+            "schedule": timedelta(hours=settings.certpl_interval_hours),
+            "args": ("certpl",),
+        },
         "blocklist_de": {
             "task": "threatfeed.ingest_feed",
             "schedule": timedelta(minutes=settings.blocklist_de_interval_minutes),
