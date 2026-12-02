@@ -140,6 +140,7 @@ def test_the_cadence_comes_from_the_beat_schedule() -> None:
     assert intervals["urlhaus"] == 60
     assert intervals["blocklist_de"] == 60
     assert intervals["phishtank"] == 360
+    assert intervals["certpl"] == 360
     assert intervals["threatfox"] == 1440
 
 

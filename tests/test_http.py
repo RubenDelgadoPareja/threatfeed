@@ -54,3 +54,37 @@ def test_stale_cache_is_replaced(tmp_path: Path, monkeypatch) -> None:
     with http.download_zip("https://example.invalid/export.zip", cache) as path:
         assert path == cache
         assert http.is_fresh(cache)
+
+
+def test_download_text_fetches_the_whole_file_before_parsing(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "export.csv"
+
+    def download(url: str, path: Path) -> None:
+        path.write_text("registry-id,domain\n1,evil.example\n", encoding="utf-8")
+
+    monkeypatch.setattr(http, "_fetch_text", download)
+
+    with http.download_text("https://example.invalid/export.csv", target) as path:
+        assert path == target
+        assert path.read_text(encoding="utf-8").startswith("registry-id")
+
+    assert not target.with_name(f"{target.name}.part").exists()
+
+
+def test_a_failed_text_download_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "export.csv"
+
+    def download(url: str, path: Path) -> None:
+        path.write_text("half a row", encoding="utf-8")
+        raise AssertionError("boom")
+
+    monkeypatch.setattr(http, "_fetch_text", download)
+
+    try:
+        with http.download_text("https://example.invalid/export.csv", target):
+            raise AssertionError("the download should have failed")
+    except AssertionError:
+        pass
+
+    assert not target.exists()
+    assert not target.with_name(f"{target.name}.part").exists()

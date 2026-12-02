@@ -24,6 +24,7 @@ OPERATORS = {
     "threatfox": "abuse.ch",
     "blocklist_de": "blocklist.de",
     "phishtank": "phishtank",
+    "certpl": "cert.pl",
 }
 
 

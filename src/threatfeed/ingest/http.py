@@ -76,6 +76,27 @@ def download_zip(url: str, cache_path: Path) -> Iterator[Path]:
     yield cache_path
 
 
+@contextmanager
+def download_text(url: str, cache_path: Path) -> Iterator[Path]:
+    """Fetch a text export completely before parsing it, atomically.
+
+    Streaming a registry while upserting its rows keeps the HTTP response open for as long as
+    the ingestion takes, and providers drop long-lived chunked connections mid-transfer. The
+    export is small, so it is fetched in one quick burst and parsed from disk instead.
+    """
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    partial = cache_path.with_name(f"{cache_path.name}.part")
+    partial.unlink(missing_ok=True)
+
+    try:
+        _fetch_text(url, partial)
+        os.replace(partial, cache_path)
+        yield cache_path
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+
+
 def is_fresh(path: Path, *, now: datetime | None = None) -> bool:
     """True when the file was downloaded on the current UTC day."""
     if not path.exists():
@@ -114,7 +135,7 @@ def _reject_markup(response: httpx2.Response) -> None:
 def _fetch_zip(url: str, path: Path) -> None:
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
         try:
-            _append_zip(url, path)
+            _append_download(url, path)
             _validate_zip(path)
             return
         except httpx2.HTTPError as exc:
@@ -131,7 +152,7 @@ def _fetch_zip(url: str, path: Path) -> None:
         time.sleep(2 ** (attempt - 1))
 
 
-def _append_zip(url: str, path: Path) -> None:
+def _append_download(url: str, path: Path) -> None:
     offset = path.stat().st_size if path.exists() else 0
     headers = {"Range": f"bytes={offset}-"} if offset else None
 
@@ -166,3 +187,21 @@ def _validate_zip(path: Path) -> None:
         corrupt = archive.testzip()
         if corrupt is not None:
             raise zipfile.BadZipFile(f"corrupt member: {corrupt}")
+
+
+def _fetch_text(url: str, path: Path) -> None:
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            # No offset: a plain full download each time, so no resume and no empty-archive check.
+            _append_download(url, path)
+            if path.stat().st_size == 0:
+                raise IngestError("export is empty")
+            return
+        except httpx2.HTTPError as exc:
+            error = f"network error: {redact_url(str(exc))}"
+
+        if attempt == DOWNLOAD_ATTEMPTS:
+            raise RetryableIngestError(
+                f"could not download export after {DOWNLOAD_ATTEMPTS} attempts ({error})"
+            )
+        time.sleep(2 ** (attempt - 1))
