@@ -20,6 +20,7 @@ def test_metadata_registers_every_table() -> None:
         "indicator_sources",
         "ingest_runs",
         "ip_enrichment",
+        "listing_events",
     }
 
 
