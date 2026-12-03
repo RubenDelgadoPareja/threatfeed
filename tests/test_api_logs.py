@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from threatfeed.models import Indicator, IndicatorSource, IndicatorType
@@ -65,6 +66,7 @@ def test_analyze_logs_summarizes_matches(
 
     matches = {match["indicator"]["value"]: match for match in body["matches"]}
     assert set(matches) == {"1.2.3.4", "http://bad.example/payload", "http://evil.example/ref"}
+    assert body["listed_indicators"] == 3
 
     ip = matches["1.2.3.4"]
     assert (ip["hits"], ip["first_line"], ip["last_line"]) == (2, 1, 4)
@@ -115,6 +117,7 @@ def test_analyze_logs_accepts_an_empty_file(
         "lines_read": 0,
         "lines_skipped": 0,
         "unique_indicators": 0,
+        "listed_indicators": 0,
         "truncated": False,
         "matches": [],
     }
@@ -132,3 +135,20 @@ def test_analyze_logs_counts_malformed_lines(
     assert response.json()["lines_read"] == 2
     assert response.json()["lines_skipped"] == 2
     assert response.json()["matches"] == []
+
+
+def test_analyze_logs_separates_live_hits_from_history(
+    api_client: TestClient, db_session: Session, log_indicators: list[Indicator]
+) -> None:
+    payload = next(item for item in log_indicators if item.value == "http://bad.example/payload")
+    for source in db_session.scalars(
+        select(IndicatorSource).where(IndicatorSource.indicator_id == payload.id)
+    ):
+        source.listed = False
+    db_session.commit()
+
+    body = _analyze(api_client).json()
+
+    assert body["unique_indicators"] == 3
+    assert body["listed_indicators"] == 2
+    assert body["matches"][0]["indicator"]["listed"] is True

@@ -142,9 +142,10 @@ rules used at ingestion; it returns **404** when the value is valid but unknown 
 cannot be classified. `/indicators` returns `{items, total, limit, offset}` (default 50, max 200,
 newest first). `listed=true` keeps indicators some feed still lists and `listed=false` those every
 feed dropped; omitting it returns everything, and the filter applies to `total` as well as to the
-page. `/stats` returns `{total, listed, by_type, by_source, listed_by_source}` with every type
-present: `by_source` counts all provenance rows, `listed` the indicators some feed still lists,
-and `listed_by_source` only the source rows still listed by each feed.
+page. `/stats` returns `{total, listed, by_type, by_source, listed_by_source, listed_by_type}`
+with every type present: `by_source` counts all provenance rows, `listed` the indicators some
+feed still lists, `listed_by_source` only the source rows still listed by each feed, and
+`listed_by_type` the listed indicators of each type.
 
 Both indicator endpoints include `confidence: {score, level, reasons}`: how many **independent
 operators** still list the indicator (40/70/90 for one/two/three, all abuse.ch feeds counting
@@ -215,9 +216,10 @@ curl -H "Authorization: Bearer tf_..." \
 It extracts the **client IP** and **absolute URLs** found in the request and the referer. An
 origin-form path (`GET /x HTTP/1.1`) has no host, so it is ignored rather than guessed; use a log
 format with `$host` if you need path matching. The response summarizes `lines_read`,
-`lines_skipped`, `unique_indicators` and `truncated`, with one entry per indicator: `hits`,
-`first_line`, `last_line`, `matched_on` and the full indicator including confidence. Uploads are
-capped at 10 MB (413 above that) and at 100 matches by default (max 1000).
+`lines_skipped`, `unique_indicators`, `listed_indicators` (unique matches some feed still
+lists — a delisted match is history, not a live hit) and `truncated`, with one entry per
+indicator: `hits`, `first_line`, `last_line`, `matched_on` and the full indicator including
+confidence. Uploads are capped at 10 MB (413 above that) and at 100 matches by default (max 1000).
 
 ## Stack
 

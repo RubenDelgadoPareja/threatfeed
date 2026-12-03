@@ -69,10 +69,12 @@ def analyze_logs(
     ordered = sorted(
         found.values(), key=lambda item: (item.first_line, item.last_line, item.indicator.value)
     )
+    listed = sum(1 for item in found.values() if any(s.listed for s in item.indicator.sources))
     return LogAnalysisOut(
         lines_read=lines_read,
         lines_skipped=lines_skipped,
         unique_indicators=len(ordered),
+        listed_indicators=listed,
         truncated=len(ordered) > max_matches,
         matches=[_to_match(item) for item in ordered[:max_matches]],
     )
