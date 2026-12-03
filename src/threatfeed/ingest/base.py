@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from sqlalchemy import func, literal_column, update
+from sqlalchemy import func, insert, literal_column, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -19,7 +19,13 @@ from threatfeed.geoip import GeoLookup
 from threatfeed.ingest.csv import iter_rows
 from threatfeed.ingest.errors import IngestError
 from threatfeed.ingest.run import track_run
-from threatfeed.models import Indicator, IndicatorSource, IndicatorType, IngestRun
+from threatfeed.models import (
+    Indicator,
+    IndicatorSource,
+    IndicatorType,
+    IngestRun,
+    ListingEvent,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -194,13 +200,33 @@ class BaseIngestor:
         """Mark which of this feed's sources appeared in the export that just finished.
 
         Only a complete, successful run may delist anything: a limited run is not the whole
-        export, and a failed one proves nothing about the rows it never reached.
+        export, and a failed one proves nothing about the rows it never reached. Rows whose
+        value does not change are not touched, and every real flip is recorded in
+        `listing_events` in the same transaction, so the state and its history cannot disagree.
         """
-        self.session.execute(
+        is_current = IndicatorSource.last_listed_run_id == run.id
+        flipped = self.session.execute(
             update(IndicatorSource)
-            .where(IndicatorSource.feed == self.feed)
-            .values(listed=(IndicatorSource.last_listed_run_id == run.id))
-        )
+            .where(
+                IndicatorSource.feed == self.feed,
+                IndicatorSource.listed.is_distinct_from(is_current),
+            )
+            .values(listed=is_current)
+            .returning(IndicatorSource.indicator_id, is_current.label("listed"))
+        ).all()
+        if flipped:
+            self.session.execute(
+                insert(ListingEvent),
+                [
+                    {
+                        "indicator_id": indicator_id,
+                        "feed": self.feed,
+                        "listed": listed,
+                        "run_id": run.id,
+                    }
+                    for indicator_id, listed in flipped
+                ],
+            )
         self.session.commit()
 
     def _check_unexpected_ratio(self, run: IngestRun, unexpected: int) -> None:

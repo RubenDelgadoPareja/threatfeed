@@ -117,6 +117,15 @@ Filled at ingestion and by `python -m threatfeed.enrich`; absent for non-IP indi
 IPs without a GeoIP hit. Keeping it separate avoids four nullable columns on every domain, URL
 and hash.
 
+**`listing_events`**: append-only history of listing transitions. Columns: `indicator_id`
+(FK, `ON DELETE CASCADE`), `feed`, `listed` (true = the feed listed it again, false = it
+stopped), `occurred_at`, `run_id` (FK). Written in the same transaction as the flip itself, and
+only for rows that actually change, so the current state and its history cannot disagree. This
+is the evidence base for a per-feed persistence study ("of the indicators listed in week N, how
+many survive to week N+4?"); it starts accumulating at the first ingestion after its migration,
+and there is deliberately no backfill, because transitions that happened before it are
+unrecoverable.
+
 ## API
 
 | Endpoint | Purpose |
@@ -421,6 +430,8 @@ docs/agents/            # conventions for coding agents: issue tracker, triage l
   - [x] Confidence recalibrated from measurement: operator-based agreement, levels at 60/80
     (`docs/analysis/confidence-calibration-2026-12-01.md`).
   - [x] Fifth feed: CERT.pl phishing domain registry (third operator, dated, every 6 h).
+  - [x] Persistence instrumentation: `listing_events` records every listing transition in the
+    same transaction as the flip, starting the clock on the per-feed survival study.
   - [x] API keys: hashed at rest, revocable, with per-key rate limits.
   - [x] Deployment: Caddy TLS profile, minimal proxy trust, localhost-only ports, non-root
     containers and an API healthcheck.
@@ -498,6 +509,12 @@ Short version; detailed notes will grow with the project.
   are skipped rather than stored as malicious, and the export is downloaded whole before
   parsing: upserting 128k rows keeps a streamed response open for minutes, and the registry
   server drops it mid-transfer (learned the hard way at 69,500 rows).
+- **Listing history is recorded, not reconstructed.** `indicator_sources.listed` answers today;
+  a per-feed persistence study needs the past, so every real flip writes a `listing_events` row
+  in the same transaction as the state change. Rows that do not change are not touched, and
+  there is no backfill: transitions before the table existed are unrecoverable, and inventing
+  them would corrupt the study it exists to support. The analysis runs once weeks of
+  transitions have accumulated.
 - **"Still listed" is presence in the latest successful export, not a TTL.** Feeds define their
   own windows (Blocklist.de 48 h, URLhaus `recent.csv`, cumulative ThreatFox), so deriving
   activity from `last_seen` would invent semantics: for three feeds that column is the feed's

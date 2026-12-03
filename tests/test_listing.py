@@ -6,14 +6,14 @@ from datetime import UTC, datetime, timedelta
 from io import StringIO
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from threatfeed.confidence import SourceEvidence, score_confidence
 from threatfeed.config import Settings
 from threatfeed.ingest.base import BaseIngestor, ParsedIndicator
 from threatfeed.ingest.errors import IngestError
-from threatfeed.models import Indicator, IndicatorSource, IndicatorType
+from threatfeed.models import Indicator, IndicatorSource, IndicatorType, ListingEvent
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
@@ -90,6 +90,42 @@ def test_one_feed_does_not_unlist_another(db_session: Session) -> None:
     other = db_session.scalar(select(IndicatorSource).where(IndicatorSource.feed == "threatfox"))
     assert other is not None
     assert other.listed is True
+
+
+def test_listing_flips_are_recorded_as_events(db_session: Session) -> None:
+    _run(db_session, '"ip"\n1.2.3.4\n5.6.7.8\n')
+
+    first = db_session.scalars(select(ListingEvent).order_by(ListingEvent.id)).all()
+    assert [(event.feed, event.listed) for event in first] == [("stub", True), ("stub", True)]
+    assert all(event.run_id is not None for event in first)
+
+    _run(db_session, '"ip"\n1.2.3.4\n')
+
+    events = db_session.scalars(select(ListingEvent).order_by(ListingEvent.id)).all()
+    dropped = db_session.scalar(select(Indicator).where(Indicator.value == "5.6.7.8"))
+    assert dropped is not None
+    assert [(event.feed, event.listed) for event in events] == [
+        ("stub", True),
+        ("stub", True),
+        ("stub", False),
+    ]
+    assert events[-1].indicator_id == dropped.id
+
+
+def test_no_flip_no_event(db_session: Session) -> None:
+    _run(db_session, '"ip"\n1.2.3.4\n')
+    _run(db_session, '"ip"\n1.2.3.4\n')
+
+    assert db_session.scalar(select(func.count()).select_from(ListingEvent)) == 1
+
+
+def test_a_failed_run_records_no_events(db_session: Session) -> None:
+    _run(db_session, '"ip"\n1.2.3.4\n')
+
+    with pytest.raises(IngestError):
+        _run(db_session, "")
+
+    assert db_session.scalar(select(func.count()).select_from(ListingEvent)) == 1
 
 
 def test_unlisted_sources_do_not_count_as_agreement() -> None:
