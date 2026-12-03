@@ -253,6 +253,33 @@ def test_the_filter_applies_to_the_total_and_the_page(api_client, db_session: Se
     assert len(page["items"]) == 1
 
 
+def test_stats_report_listing_per_type(api_client, db_session: Session) -> None:
+    _indicator(db_session, "1.1.1.1", ("urlhaus", True))
+    _indicator(db_session, "2.2.2.2", ("blocklist_de", False))
+    url = Indicator(
+        type=IndicatorType.URL,
+        value="http://u.example/a",
+        first_seen=NOW,
+        last_seen=NOW,
+        raw={},
+        sources=[IndicatorSource(feed="phishtank", first_seen=NOW, last_seen=NOW, listed=False)],
+    )
+    db_session.add(url)
+    db_session.commit()
+
+    body = api_client.get("/stats").json()
+
+    assert body["listed_by_type"] == {
+        "ip": 1,
+        "domain": 0,
+        "url": 0,
+        "hash_sha256": 0,
+        "hash_md5": 0,
+    }
+    assert body["by_type"]["ip"] == 2
+    assert body["by_type"]["url"] == 1
+
+
 def test_stats_separate_listed_indicators_from_listed_sources(
     api_client, db_session: Session
 ) -> None:

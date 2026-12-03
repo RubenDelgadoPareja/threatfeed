@@ -138,6 +138,13 @@ def test_stats_cover_every_type_and_source(
         },
         "by_source": {"feodotracker": 2, "urlhaus": 2},
         "listed_by_source": {"feodotracker": 2, "urlhaus": 2},
+        "listed_by_type": {
+            "ip": 1,
+            "domain": 1,
+            "url": 1,
+            "hash_sha256": 0,
+            "hash_md5": 0,
+        },
     }
 
 
