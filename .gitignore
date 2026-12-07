@@ -16,6 +16,10 @@ __pycache__/
 .env.*
 !.env.example
 
+# Deployment wizard values (server address, domain, secrets to push) and backups
+deploy.env
+backups/
+
 # Editors / OS
 .vscode/
 .idea/

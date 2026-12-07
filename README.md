@@ -345,6 +345,19 @@ To expose the API, add the `proxy` profile:
 docker compose --profile proxy up -d --build
 ```
 
+**For an always-on deployment** (which is what the `listing_events` persistence study and a
+real certificate need), follow [`docs/deploy.md`](docs/deploy.md), or run the guided path:
+
+```bash
+./scripts/deploy-wizard.sh
+```
+
+The wizard walks through the parts only a human can do (creating the VPS, the DNS record) and
+runs the server-side commands over SSH with confirmation at each step. `scripts/backup.sh`
+takes a daily full dump (~38 MB gzipped; the event log is only restorable together with the
+indicators it references, because re-ingestion never reproduces their uuidv7 ids) and keeps 30
+days. Backups on the same host are not a real backup: pull them off it.
+
 Caddy then listens on `80/443` and proxies to `api:8000`. For `THREATFEED_DOMAIN=localhost`
 (the default) it issues a certificate from its internal CA, so local clients get a warning
 until they trust it once:
