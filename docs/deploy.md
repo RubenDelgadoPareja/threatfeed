@@ -1,0 +1,73 @@
+# Deploying ThreatFeed on an always-on host
+
+Two things only a permanently running host provides: the `listing_events` clock (the
+persistence study needs weeks of uninterrupted ingestion) and a real ACME certificate. The
+guided path is `scripts/deploy-wizard.sh`; this document is the same procedure as a reference,
+plus the update and recovery procedures the wizard does not cover.
+
+## Prerequisites
+
+- A small VPS: 2 vCPU / 4 GB, 40 GB disk, Ubuntu 24.04. The store is ~475 MB and a full
+  gzipped backup ~38 MB, so the minimum is generous.
+- A domain (or subdomain) you control, with an A record pointing at the server.
+- Your `ABUSECH_AUTH_KEY` (free, from auth.abuse.ch).
+
+## Setup (what the wizard automates)
+
+1. Create the server, connect over SSH, and lock the firewall down to OpenSSH, 80 and 443.
+2. Install Docker, clone this repository into `/srv/threatfeed`, and write the server's
+   `.env` from `.env.example` with a generated `POSTGRES_PASSWORD` and your abuse.ch key.
+3. Apply migrations and create the first API key
+   (`docker compose exec -T api python -m threatfeed.keys create --name admin`).
+4. Point the domain's A record at the server, then start everything:
+   `docker compose --profile proxy up -d --build`. Caddy obtains the certificate on first
+   use; `curl https://YOUR-DOMAIN/health` should answer within a minute or two.
+5. Verify exposure: `/health` and `/health/feeds` answer publicly, everything else answers
+   401 without a bearer key, and `/stats` answers 200 with one.
+6. Install the daily backup cron and run it once:
+
+```bash
+ssh deploy@YOUR-SERVER
+sudo crontab -l 2>/dev/null | grep -v backup.sh > /tmp/cron
+echo '17 4 * * * cd /srv/threatfeed && ./scripts/backup.sh >> /srv/threatfeed/backups.log' >> /tmp/cron
+sudo crontab /tmp/cron
+cd /srv/threatfeed && ./scripts/backup.sh
+```
+
+Backups land in `/srv/threatfeed/backups/` (30 days). **Backups on the same VPS are not a
+real backup**: pull them off-host (`scp deploy@YOUR-SERVER:/srv/threatfeed/backups/*.gz .`)
+or point `BACKUP_DIR` at a mounted volume.
+
+## Updating
+
+```bash
+ssh deploy@YOUR-SERVER 'cd /srv/threatfeed \
+  && git pull --ff-only \
+  && docker compose build api \
+  && docker compose --profile proxy up -d \
+  && docker compose exec -T api alembic upgrade head'
+```
+
+Watch `/health/feeds` afterwards: every feed should report `ok` within its cadence. Never
+rebuild while an ingestion is running — check for a `running` row first.
+
+## Recovery
+
+```bash
+gunzip -c threatfeed-DATE.sql.gz | \
+  docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'
+```
+
+The dump is complete: `listing_events` and `api_keys` only restore together with the
+indicators they reference, because indicator ids are uuidv7 values that a re-ingestion never
+reproduces. Losing everything except the backups costs the feed history since the last dump;
+losing the backups too costs the event log permanently.
+
+## Security posture when public
+
+Measured and in place: bearer keys stored hashed, per-key rate limits with a per-IP backstop,
+a 10/minute cap on failed authentication, API/Postgres/Redis bound to `127.0.0.1`, Caddy as
+the only public port, proxy headers trusted only from Caddy's fixed address, containers
+running non-root. Worth adding on the host: disable SSH password authentication, and consider
+fail2ban. Re-check the whole surface with the `security-review` skill before pointing real
+traffic at it.
