@@ -7,14 +7,21 @@ plus the update and recovery procedures the wizard does not cover.
 
 ## Prerequisites
 
-- A small VPS: 2 vCPU / 4 GB, 40 GB disk, Ubuntu 24.04. The store is ~475 MB and a full
-  gzipped backup ~38 MB, so the minimum is generous.
+- A host that stays on. **Free forever: Oracle Cloud Always Free** — 2 Ampere A1 OCPU and
+  12 GB RAM at no charge (verified limits, June 2026; signup requires a credit card that is
+  not charged, and free ARM capacity in some regions takes retries). Every image in the stack
+  publishes ARM64 builds, so the wizard works unchanged. Any other Ubuntu 24.04 VPS works too.
 - A domain (or subdomain) you control, with an A record pointing at the server.
 - Your `ABUSECH_AUTH_KEY` (free, from auth.abuse.ch).
 
 ## Setup (what the wizard automates)
 
-1. Create the server, connect over SSH, and lock the firewall down to OpenSSH, 80 and 443.
+1. Create the server, connect over SSH, and open only the needed ports. On Oracle this means
+   **two firewall layers**: the VCN security list in the console (ingress for 80/443, which
+   only you can do) and the image's own iptables, which `ufw` does not manage — the wizard
+   inserts ACCEPT rules above the built-in REJECT and persists them with
+   `netfilter-persistent save`. Miss either layer and Caddy is unreachable with no error
+   message to tell you why.
 2. Install Docker, clone this repository into `/srv/threatfeed`, and write the server's
    `.env` from `.env.example` with a generated `POSTGRES_PASSWORD` and your abuse.ch key.
 3. Apply migrations and create the first API key

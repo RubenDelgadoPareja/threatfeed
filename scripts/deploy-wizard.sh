@@ -212,16 +212,44 @@ banner "ThreatFeed: deploy to an always-on host"
 SSH_TARGET=""
 run_ssh() { ssh "$SSH_TARGET" "$@"; }
 
+# srun CMD: run a privileged command on the server, with sudo only when the
+# login user is not root (Oracle's default user is 'ubuntu'; Hetzner's is root).
+# Compound commands get sudo on every part, so use && / || chains of external
+# commands with absolute paths — 'sudo cd' does not exist.
+srun() {
+  local plain="$*"
+  local withsudo="${plain// && / && sudo }"
+  withsudo="${withsudo// || / || sudo }"
+  run_ssh "if [ \"\$(id -u)\" -eq 0 ]; then $plain; else $withsudo; fi"
+}
+
 # ── Stage 1 · the VPS ─────────────────────────────────────────────────────
 stage "Create the VPS"
-say "A 2 vCPU / 4 GB server is plenty: the store is ~475 MB and a backup ~38 MB."
-open_url "https://console.hetzner.cloud"
-note "Any provider works; Hetzner is the usual cheap answer (CX22 or CAX11)."
-step "Create a project, then a server: Ubuntu 24.04, 2 vCPU / 4 GB, 40 GB disk."
-step "Register your SSH key when offered, or paste your public key (~/.ssh/id_*.pub)."
-step "When it is running, copy the public IPv4 from the server page."
+say "Free forever: Oracle Cloud Always Free, ARM (2 OCPU / 12 GB). Any provider works."
+ask PROVIDER "Provider: oracle, hetzner or other [oracle]:"
+[[ -z "$PROVIDER" ]] && PROVIDER=oracle
+write_env PROVIDER "$PROVIDER"
+if [[ "$PROVIDER" == "oracle" ]]; then
+  open_url "https://signup.cloud.oracle.com"
+  step "Sign up. A credit card is required for verification; the Always Free tier is not charged."
+  step "Compute → Create instance → Edit: image 'Canonical Ubuntu 24.04' (aarch64), shape 'VM.Standard.A1.Flex', 2 OCPU and 12 GB."
+  note "'Out of capacity' errors are common on free ARM; retry, or create the instance in another region."
+  step "Paste your SSH public key when offered, create the instance, then copy its public IP."
+  note "The default SSH user is 'ubuntu', not root."
+else
+  open_url "https://console.hetzner.cloud"
+  note "Any provider works; Hetzner CX22/CAX11 is the cheap paid answer."
+  step "Create a project, then a server: Ubuntu 24.04, 2 vCPU / 4 GB, 40 GB disk."
+  step "Register your SSH key when offered, or paste your public key (~/.ssh/id_*.pub)."
+  step "When it is running, copy the public IPv4 from the server page."
+fi
 ask SERVER_IP "Paste the server's public IPv4:"
-ask SSH_USER "SSH user for the initial login (usually root):"
+if [[ "$PROVIDER" == "oracle" ]]; then
+  ask SSH_USER "SSH user for the initial login [ubuntu]:"
+  [[ -z "$SSH_USER" ]] && SSH_USER=ubuntu
+else
+  ask SSH_USER "SSH user for the initial login (usually root):"
+fi
 write_env SERVER_IP "$SERVER_IP"
 write_env SSH_USER "$SSH_USER"
 SSH_TARGET="$SSH_USER@$SERVER_IP"
@@ -232,17 +260,41 @@ printf '  %s✓ connected%s as %s\n' "$GREEN" "$RESET" "$SSH_TARGET"
 # ── Stage 2 · SSH user and firewall ───────────────────────────────────────
 stage "Deploy user and firewall"
 say "Everything runs as a dedicated user, with only the needed ports open."
-step "This wizard will run these on the server (each one shown before it runs):"
-note "  useradd -m -s /bin/bash deploy ; copy root's authorized_keys to it"
-note "  ufw allow OpenSSH ; ufw allow 80/tcp ; ufw allow 443/tcp ; ufw --force enable"
-if confirm "Run them now"; then
-  run_ssh "id deploy >/dev/null 2>&1 || useradd -m -s /bin/bash deploy"
-  run_ssh "mkdir -p /home/deploy/.ssh && cp /root/.ssh/authorized_keys /home/deploy/.ssh/ && chown -R deploy:deploy /home/deploy/.ssh && chmod 700 /home/deploy/.ssh"
-  run_ssh "ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable"
+LOGIN_HOME="/home/$SSH_USER"
+[[ "$SSH_USER" == "root" ]] && LOGIN_HOME="/root"
+if [[ "$PROVIDER" == "oracle" ]]; then
+  say "Oracle filters twice: the VCN security list (console) AND the image's own iptables,"
+  say "which 'ufw allow' does not touch. Both must be opened."
+  step "In the console: Networking → Virtual Cloud Networks → your VCN → Security Lists → Default Security List."
+  step "Add Ingress Rules: source 0.0.0.0/0, TCP, destination port 80; and the same for 443."
+  pause "Ingress rules added in the console?"
+  step "Now the wizard opens 80/443 in the instance's iptables, above the built-in REJECT:"
+  note "  iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT   (then 80, then netfilter-persistent save)"
+  if confirm "Run it now"; then
+    srun "iptables -I INPUT 1 -p tcp --dport 443 -j ACCEPT"
+    srun "iptables -I INPUT 1 -p tcp --dport 80 -j ACCEPT"
+    srun "netfilter-persistent save"
+  else
+    warn "Skipped; Caddy will be unreachable until both layers allow 80 and 443."
+    pause "Done by hand?"
+  fi
 else
-  warn "Skipped: run them by hand before continuing."
-  pause "Done by hand?"
+  step "This wizard will run these on the server (each one shown before it runs):"
+  note "  useradd -m -s /bin/bash deploy ; copy the login user's authorized_keys to it"
+  note "  ufw allow OpenSSH ; ufw allow 80/tcp ; ufw allow 443/tcp ; ufw --force enable"
+  if confirm "Run them now"; then
+    srun "id deploy >/dev/null 2>&1 || useradd -m -s /bin/bash deploy"
+    srun "mkdir -p /home/deploy/.ssh && cp $LOGIN_HOME/.ssh/authorized_keys /home/deploy/.ssh/ && chown -R deploy:deploy /home/deploy/.ssh && chmod 700 /home/deploy/.ssh"
+    srun "ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable"
+  else
+    warn "Skipped: run them by hand before continuing."
+    pause "Done by hand?"
+  fi
 fi
+# The deploy user exists in both branches (created above on non-Oracle; created
+# here on Oracle, where the branch above only handled the firewall).
+srun "id deploy >/dev/null 2>&1 || useradd -m -s /bin/bash deploy"
+srun "mkdir -p /home/deploy/.ssh && cp $LOGIN_HOME/.ssh/authorized_keys /home/deploy/.ssh/ && chown -R deploy:deploy /home/deploy/.ssh && chmod 700 /home/deploy/.ssh"
 SSH_USER=deploy
 SSH_TARGET="$SSH_USER@$SERVER_IP"
 write_env SSH_USER "$SSH_USER"
@@ -251,10 +303,10 @@ printf '  %s✓ connected%s as %s\n' "$GREEN" "$RESET" "$SSH_TARGET"
 
 # ── Stage 3 · Docker ──────────────────────────────────────────────────────
 stage "Install Docker"
-say "The official installer; a couple of minutes."
+say "The official installer; a couple of minutes. ARM64 is fully supported."
 if confirm "Install Docker on the server now"; then
-  run_ssh "curl -fsSL https://get.docker.com | sh"
-  run_ssh "usermod -aG docker deploy"
+  srun "curl -fsSL https://get.docker.com | sh"
+  srun "usermod -aG docker deploy"
 else
   warn "Skipped; the next stages need Docker on the server."
   pause "Installed by hand?"
@@ -272,10 +324,12 @@ ask_secret ABUSECH_AUTH_KEY "Paste your ABUSECH_AUTH_KEY:"
 write_env POSTGRES_PASSWORD "$POSTGRES_PASSWORD"
 write_env ABUSECH_AUTH_KEY "$ABUSECH_AUTH_KEY"
 say "Cloning the repository into /srv/threatfeed and writing its .env."
-run_ssh "if [ ! -d /srv/threatfeed ]; then git clone https://github.com/RubenDelgadoPareja/threatfeed.git /srv/threatfeed; fi"
-run_ssh "chown -R deploy:deploy /srv/threatfeed"
-run_ssh "cd /srv/threatfeed && cp -n .env.example .env"
-run_ssh "cd /srv/threatfeed && printf 'POSTGRES_PASSWORD=%q\nABUSECH_AUTH_KEY=%q\n' '$POSTGRES_PASSWORD' '$ABUSECH_AUTH_KEY' >> .env && chmod 600 .env"
+srun "mkdir -p /srv"
+run_ssh "if [ ! -d /srv/threatfeed ]; then git clone https://github.com/RubenDelgadoPareja/threatfeed.git /srv/threatfeed; fi" || srun "git clone https://github.com/RubenDelgadoPareja/threatfeed.git /srv/threatfeed"
+srun "chown -R deploy:deploy /srv/threatfeed"
+srun "cp -n /srv/threatfeed/.env.example /srv/threatfeed/.env"
+srun "printf 'POSTGRES_PASSWORD=%q\nABUSECH_AUTH_KEY=%q\n' '$POSTGRES_PASSWORD' '$ABUSECH_AUTH_KEY' >> /srv/threatfeed/.env"
+srun "chown deploy:deploy /srv/threatfeed/.env && chmod 600 /srv/threatfeed/.env"
 printf '  %s✓ server .env%s written (0600, owned by deploy)\n' "$GREEN" "$RESET"
 note "GeoIP enrichment stays off on the server unless you copy the .mmdb files there yourself."
 
