@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     postgres_db: str = "threatfeed"
     postgres_host: str = "localhost"
     postgres_port: int = 5432
+    # Hosted Postgres (Neon) requires TLS; psycopg defaults to 'prefer', which would fall
+    # back to plaintext without a warning. 'require' makes the connection fail loudly instead.
+    postgres_sslmode: str | None = None
 
     # Required only to ingest, so the API and the tests run without it. Get one at auth.abuse.ch.
     # `URLHAUS_AUTH_KEY` is still accepted as the pre-ThreatFox name.
@@ -65,10 +68,13 @@ class Settings(BaseSettings):
     def database_url(self) -> str:
         """SQLAlchemy DSN: postgresql+psycopg://user:password@host:port/db"""
         password = quote(self.postgres_password, safe="")
-        return (
+        url = (
             f"postgresql+psycopg://{self.postgres_user}:{password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+        if self.postgres_sslmode:
+            url = f"{url}?sslmode={self.postgres_sslmode}"
+        return url
 
 
 @lru_cache

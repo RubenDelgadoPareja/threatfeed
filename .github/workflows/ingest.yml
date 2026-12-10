@@ -1,0 +1,153 @@
+name: Ingest
+
+# Replaces Celery Beat for the hosted store: GitHub runs the ingestions on cron
+# against the Neon free-tier Postgres (real Postgres, so migrations and the
+# advisory locks work unchanged). The repo is public, so the runners cost nothing.
+# Cadence mirrors the local Beat schedule exactly:
+#   hourly    -> URLhaus + Blocklist.de (+ Cert.pl and PhishTank every 6th hour)
+#   00:30 UTC -> ThreatFox (the abuse.ch quota resets at 00:00)
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      feed:
+        description: "Run only this feed ('hourly' = the whole hourly set)"
+        required: false
+        default: "hourly"
+        type: choice
+        options:
+          - "hourly"
+          - "urlhaus"
+          - "blocklist_de"
+          - "certpl"
+          - "phishtank"
+
+# Queue, never cancel: a mid-flight ingestion would leave a committed-but-incomplete
+# run, and the next run converges anyway thanks to the idempotent upserts.
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Three readable variables and one secret; see docs/deploy.md (hosted ingestion).
+  POSTGRES_HOST: ${{ vars.POSTGRES_HOST }}
+  POSTGRES_USER: ${{ vars.POSTGRES_USER }}
+  POSTGRES_DB: ${{ vars.POSTGRES_DB }}
+  POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+  POSTGRES_SSLMODE: require
+  ABUSECH_AUTH_KEY: ${{ secrets.ABUSECH_AUTH_KEY }}
+  THREATFEED_REQUIRE_DB: "1"
+
+jobs:
+  hourly:
+    # The hourly cron, or a manual dispatch (which also forces the 6-hourly feeds).
+    if: github.event.schedule == '0 * * * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hosted database not configured
+        if: ${{ vars.POSTGRES_HOST == '' }}
+        run: |
+          echo "::error::POSTGRES_HOST is not set. Follow docs/deploy.md (hosted ingestion): create the Neon project, then add POSTGRES_HOST, POSTGRES_USER and POSTGRES_DB as Actions variables and POSTGRES_PASSWORD as a secret."
+          exit 1
+
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - id: gate
+        # Cert.pl and PhishTank every sixth hour; a manual dispatch forces them so the
+        # whole pipeline can be verified in one go.
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "sixhourly=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sixhourly=$(( ($(date -u +%H) % 6 == 0 ))" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+
+      # !cancelled() keeps the remaining feeds running when one fails, and the failure
+      # still fails the job. The per-feed advisory locks make overlap safe anyway.
+      - run: uv run python -m threatfeed.ingest urlhaus
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'urlhaus') }}
+      - run: uv run python -m threatfeed.ingest blocklist_de
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'blocklist_de') }}
+      - run: uv run python -m threatfeed.ingest certpl
+        if: ${{ !cancelled() && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'certpl') }}
+      - run: uv run python -m threatfeed.ingest phishtank
+        if: ${{ !cancelled() && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'phishtank') }}
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          uv run python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from sqlalchemy import text
+
+          from threatfeed.db.session import get_engine
+
+          with get_engine().connect() as connection:
+              size = connection.execute(
+                  text("select pg_size_pretty(pg_database_size(current_database()))")
+              ).scalar()
+              runs = connection.execute(
+                  text(
+                      "select feed, status, rows_read, to_char(started_at, 'YYYY-MM-DD HH24:MI') "
+                      "from ingest_runs order by started_at desc limit 8"
+                  )
+              ).fetchall()
+
+          print("### Ingestion summary\n")
+          print(f"Database size: **{size}** (free tier ceiling: 1 GB)\n")
+          print("| feed | status | rows | started (UTC) |")
+          print("| --- | --- | --- | --- |")
+          for feed, status, rows, started in runs:
+              print(f"| {feed} | {status} | {rows} | {started} |")
+          PY
+
+  threatfox:
+    if: github.event.schedule == '30 0 * * *'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+      - run: uv run python -m threatfeed.ingest threatfox
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          uv run python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from sqlalchemy import text
+
+          from threatfeed.db.session import get_engine
+
+          with get_engine().connect() as connection:
+              size = connection.execute(
+                  text("select pg_size_pretty(pg_database_size(current_database()))")
+              ).scalar()
+              runs = connection.execute(
+                  text(
+                      "select feed, status, rows_read, to_char(started_at, 'YYYY-MM-DD HH24:MI') "
+                      "from ingest_runs where feed = 'threatfox' order by started_at desc limit 3"
+                  )
+              ).fetchall()
+
+          print("### ThreatFox run\n")
+          print(f"Database size: **{size}**\n")
+          print("| feed | status | rows | started (UTC) |")
+          print("| --- | --- | --- | --- |")
+          for feed, status, rows, started in runs:
+              print(f"| {feed} | {status} | {rows} | {started} |")
+          PY

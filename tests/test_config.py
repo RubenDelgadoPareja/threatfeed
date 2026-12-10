@@ -58,3 +58,21 @@ def test_trusted_proxies_are_normalized() -> None:
 def test_trusted_proxies_reject_garbage_at_startup() -> None:
     with pytest.raises(ValidationError, match="trusted proxy"):
         Settings(_env_file=None, trusted_proxies="localhost")
+
+
+def test_database_url_accepts_an_explicit_ssl_mode() -> None:
+    # Neon and other hosted Postgres require TLS; psycopg's default 'prefer' would connect
+    # but degrade silently to plaintext, which is exactly the failure that never warns.
+    settings = Settings(
+        _env_file=None,
+        postgres_host="ep-example.neon.tech",
+        postgres_sslmode="require",
+    )
+
+    assert settings.database_url.endswith("?sslmode=require")
+
+
+def test_database_url_has_no_ssl_mode_by_default() -> None:
+    settings = Settings(_env_file=None)
+
+    assert "sslmode" not in settings.database_url
