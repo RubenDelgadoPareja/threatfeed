@@ -67,28 +67,35 @@ jobs:
         # Cert.pl and PhishTank every sixth hour; a manual dispatch forces them so the
         # whole pipeline can be verified in one go.
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          HOUR="$(date -u +%H)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(( HOUR % 6 ))" -eq 0 ]; then
             echo "sixhourly=true" >> "$GITHUB_OUTPUT"
           else
-            echo "sixhourly=$(( ($(date -u +%H) % 6 == 0 ))" >> "$GITHUB_OUTPUT"
+            echo "sixhourly=false" >> "$GITHUB_OUTPUT"
           fi
 
       - run: uv sync --frozen
+        id: install
+        # A gate failure must not skip setup: skipped migrations would send the
+        # ingestions against an empty database (learned on the first hosted run).
+        if: ${{ !cancelled() }}
       - run: uv run alembic upgrade head
+        id: migrate
+        if: ${{ !cancelled() }}
 
       # !cancelled() keeps the remaining feeds running when one fails, and the failure
-      # still fails the job. The per-feed advisory locks make overlap safe anyway.
+      # still fails the job; steps.migrate guards against ingesting unmigrated.
       - run: uv run python -m threatfeed.ingest urlhaus
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'urlhaus') }}
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'urlhaus') }}
       - run: uv run python -m threatfeed.ingest blocklist_de
-        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'blocklist_de') }}
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'blocklist_de') }}
       - run: uv run python -m threatfeed.ingest certpl
-        if: ${{ !cancelled() && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'certpl') }}
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'certpl') }}
       - run: uv run python -m threatfeed.ingest phishtank
-        if: ${{ !cancelled() && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'phishtank') }}
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && steps.gate.outputs.sixhourly == 'true' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'phishtank') }}
 
       - name: Summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: |
           uv run python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           from sqlalchemy import text
@@ -124,10 +131,15 @@ jobs:
           python-version: "3.12"
           enable-cache: true
       - run: uv sync --frozen
-      - run: uv run alembic upgrade head
-      - run: uv run python -m threatfeed.ingest threatfox
-      - name: Summary
+        id: install
         if: ${{ !cancelled() }}
+      - run: uv run alembic upgrade head
+        id: migrate
+        if: ${{ !cancelled() }}
+      - run: uv run python -m threatfeed.ingest threatfox
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+      - name: Summary
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
         run: |
           uv run python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           from sqlalchemy import text
