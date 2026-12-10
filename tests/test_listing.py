@@ -160,15 +160,18 @@ def test_evidence_defaults_to_listed() -> None:
 
 
 def test_check_reports_listing_per_source(api_client, db_session: Session) -> None:
+    # Dates are "now", not a fixed day: this test is about reporting per source, and a
+    # hardcoded timestamp would drift out of the freshness window and change the score.
+    today = datetime.now(UTC)
     indicator = Indicator(
         type=IndicatorType.IP,
         value="9.9.9.9",
-        first_seen=NOW,
-        last_seen=NOW,
+        first_seen=today,
+        last_seen=today,
         raw={},
         sources=[
-            IndicatorSource(feed="urlhaus", first_seen=NOW, last_seen=NOW, listed=True),
-            IndicatorSource(feed="threatfox", first_seen=NOW, last_seen=NOW, listed=False),
+            IndicatorSource(feed="urlhaus", first_seen=today, last_seen=today, listed=True),
+            IndicatorSource(feed="threatfox", first_seen=today, last_seen=today, listed=False),
         ],
     )
     db_session.add(indicator)

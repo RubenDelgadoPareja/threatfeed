@@ -1,0 +1,57 @@
+name: Backup
+
+# The hosted store lives on Neon's free tier, whose restore window is only six
+# hours. listing_events is the one thing a re-ingestion can never rebuild, so a
+# daily full dump goes to an Actions artifact: ~38 MB, 90 days of retention,
+# free on a public repository. The dump is complete by design — the event log
+# only restores together with the indicators it references, because re-ingestion
+# never reproduces their uuidv7 ids.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  POSTGRES_HOST: ${{ vars.POSTGRES_HOST }}
+  POSTGRES_USER: ${{ vars.POSTGRES_USER }}
+  POSTGRES_DB: ${{ vars.POSTGRES_DB }}
+  POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+  POSTGRES_SSLMODE: require
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hosted database not configured
+        if: ${{ vars.POSTGRES_HOST == '' }}
+        run: |
+          echo "::error::POSTGRES_HOST is not set. Follow docs/deploy.md (hosted ingestion): create the Neon project, then add POSTGRES_HOST, POSTGRES_USER and POSTGRES_DB as Actions variables and POSTGRES_PASSWORD as a secret."
+          exit 1
+
+      - id: stamp
+        run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Dump
+        env:
+          STAMP: ${{ steps.stamp.outputs.date }}
+        run: |
+          set -euo pipefail
+          # The password is percent-encoded into the URI: it is generated locally and
+          # never appears in a command line or a log.
+          PG_URI="postgresql://${POSTGRES_USER}:""$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["POSTGRES_PASSWORD"], safe=""))')""@${POSTGRES_HOST}:5432/${POSTGRES_DB}?sslmode=${POSTGRES_SSLMODE}"
+          mkdir -p dump
+          docker run --rm -e PG_URI="$PG_URI" -v "$PWD/dump:/dump" postgres:18-alpine \
+            sh -c 'pg_dump "$PG_URI" | gzip > "/dump/threatfeed-'"$STAMP"'.sql.gz"'
+          gzip -t "dump/threatfeed-${STAMP}.sql.gz"
+          ls -lh "dump/threatfeed-${STAMP}.sql.gz"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: threatfeed-db-${{ steps.stamp.outputs.date }}
+          path: dump/threatfeed-*.sql.gz
+          retention-days: 90
+          if-no-files-found: error

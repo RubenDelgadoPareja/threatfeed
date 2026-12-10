@@ -45,6 +45,43 @@ Backups land in `/srv/threatfeed/backups/` (30 days). **Backups on the same VPS 
 real backup**: pull them off-host (`scp deploy@YOUR-SERVER:/srv/threatfeed/backups/*.gz .`)
 or point `BACKUP_DIR` at a mounted volume.
 
+## Hosted ingestion on GitHub Actions + Neon (free)
+
+When an always-on server is not an option, the ingestion pipeline can live entirely on free
+third-party infrastructure: **GitHub Actions** runs the ingestors on cron (the repository is
+public, so the runners cost nothing) against **Neon's free-tier Postgres** (1 GB, real
+Postgres, so migrations and the advisory locks work unchanged; signup needs no card). This is
+what `.github/workflows/ingest.yml` does — it replaces Celery Beat for the hosted store, with
+the exact same cadences. Nothing needs Redis: the cache invalidation after each ingestion is
+best-effort by design.
+
+Setup, once, by hand:
+
+1. Create a project at neon.tech (Free plan) and copy its connection details: the host
+   (`ep-…neon.tech`), the user, the database name and the password.
+2. In the repository: **Settings → Secrets and variables → Actions**: add the secret
+   `POSTGRES_PASSWORD` (and `ABUSECH_AUTH_KEY`), and the variables `POSTGRES_HOST`,
+   `POSTGRES_USER`, `POSTGRES_DB`.
+3. Run the workflow manually once: **Actions → Ingest → Run workflow** (with `hourly`), and
+   then `Actions → Ingest → Run workflow` with `feed: threatfox`. Each run prints the per-feed
+   results and the database size in its summary.
+
+To read the hosted store from your machine, start the local API against Neon — environment
+variables take precedence over `.env`, so nothing else changes and the tests keep using the
+local database:
+
+```bash
+POSTGRES_HOST=ep-…neon.tech POSTGRES_USER=… POSTGRES_PASSWORD=… POSTGRES_DB=… \
+  POSTGRES_SSLMODE=require uv run uvicorn threatfeed.main:app
+```
+
+Honest limits of this arrangement: the store grows toward the 1 GB ceiling (months away at
+the current rate; the ingestion summary prints the size so it cannot arrive as a surprise),
+Neon's restore window is only six hours — which is why `.github/workflows/backup.yml` dumps
+the whole database daily to an Actions artifact with 90 days of retention — GeoIP enrichment
+is off (no `.mmdb` files on the runners), and there is no public API: the data is always-on,
+the API stays wherever you run it.
+
 ## Updating
 
 ```bash
