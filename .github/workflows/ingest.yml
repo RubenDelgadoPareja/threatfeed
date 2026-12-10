@@ -24,6 +24,7 @@ on:
           - "blocklist_de"
           - "certpl"
           - "phishtank"
+          - "threatfox"
 
 # Queue, never cancel: a mid-flight ingestion would leave a committed-but-incomplete
 # run, and the next run converges anyway thanks to the idempotent upserts.
@@ -114,7 +115,7 @@ jobs:
           PY
 
   threatfox:
-    if: github.event.schedule == '30 0 * * *'
+    if: github.event.schedule == '30 0 * * *' || inputs.feed == 'threatfox'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
