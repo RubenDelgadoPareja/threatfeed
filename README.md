@@ -352,6 +352,12 @@ real certificate need), follow [`docs/deploy.md`](docs/deploy.md), or run the gu
 ./scripts/deploy-wizard.sh
 ```
 
+**If a server is not an option** (or Oracle will not let you sign up), the ingestion pipeline
+can run entirely on free infrastructure — GitHub Actions on cron writing to Neon's free
+Postgres — so the persistence clock runs 24/7 without hosting anything.
+[`docs/deploy.md`](docs/deploy.md) has the setup (two secrets, three variables) and its honest
+limits.
+
 The wizard walks through the parts only a human can do (creating the VPS, the DNS record) and
 runs the server-side commands over SSH with confirmation at each step. `scripts/backup.sh`
 takes a daily full dump (~38 MB gzipped; the event log is only restorable together with the
@@ -536,6 +542,14 @@ Short version; detailed notes will grow with the project.
   reported activity date, not presence. Each source therefore records which run last saw it, and
   one `UPDATE` per feed at the end of a successful run recomputes `listed`. Failed or limited
   runs change nothing, so a broken download cannot delist the store, and nothing is ever deleted.
+- **The hosted pipeline runs on GitHub Actions writing to Neon's free Postgres.** An always-on
+  VPS was the first choice, but Oracle's signup rejected the owner and the free alternatives were
+  measured short: Vercel's Hobby daemons grant 420 GB-hours a month (a single instance exhausts
+  them in about nine days) and 5 active CPU-hours (our ingestions need dozens). A public
+  repository gets Actions for free and Neon's free tier is real Postgres — migrations and
+  advisory locks work unchanged — with 1 GB of storage (we use ~475 MB) and a six-hour restore
+  window, which is why a daily full dump goes to an Actions artifact. The clock keeps running
+  when the local machine is off; the API stays local and reads the hosted store on demand.
 - **Confidence counts operators that still list the indicator, not feeds.** A dropped source no
   longer vouches for it, and the abuse.ch feeds share methodology and blind spots, so two of
   them are one voice. Measured on the live store (`docs/analysis/`): 99.74 % of indicators have
