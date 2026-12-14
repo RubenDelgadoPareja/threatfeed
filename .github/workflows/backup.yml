@@ -35,6 +35,19 @@ jobs:
       - id: stamp
         run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
+      - name: Vacuum
+        # Ingestion re-upserts whole feeds every run, so dead tuples pile up fast: after
+        # ten days the database read 674 MB on disk against 489 MB of live data and
+        # indexes. A daily plain VACUUM keeps the space reusable and the planner stats
+        # fresh without any exclusive lock; VACUUM FULL stays a manual, occasional tool.
+        run: |
+          docker run --rm \
+            -e PGPASSWORD="$POSTGRES_PASSWORD" \
+            postgres:18-alpine \
+            psql "host=$POSTGRES_HOST user=$POSTGRES_USER dbname=$POSTGRES_DB sslmode=$POSTGRES_SSLMODE" \
+            -q -c "VACUUM ANALYZE" \
+            -tAc "select pg_size_pretty(pg_database_size(current_database()))"
+
       - name: Dump
         env:
           STAMP: ${{ steps.stamp.outputs.date }}
