@@ -4,7 +4,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
@@ -14,7 +14,6 @@ from sqlalchemy.orm import Session
 
 from threatfeed.classification import MAX_VALUE_LENGTH
 from threatfeed.config import Settings
-from threatfeed.enrichment import upsert_ip_enrichment
 from threatfeed.geoip import GeoLookup
 from threatfeed.ingest.csv import iter_rows
 from threatfeed.ingest.errors import IngestError
@@ -24,6 +23,7 @@ from threatfeed.models import (
     IndicatorSource,
     IndicatorType,
     IngestRun,
+    IPEnrichment,
     ListingEvent,
 )
 
@@ -37,6 +37,30 @@ class ParsedIndicator:
     first_seen: datetime
     last_seen: datetime
     raw: dict[str, Any]
+
+
+def _collapse(batch: list[ParsedIndicator]) -> list[ParsedIndicator]:
+    """Merge duplicate indicators within one batch.
+
+    PostgreSQL refuses an ON CONFLICT DO UPDATE that would affect the same row twice, so
+    a batch must not carry the same (type, value) twice. The merge keeps the earliest
+    first_seen, the latest last_seen and the last raw payload — the same outcome that
+    consecutive per-row upserts produced.
+    """
+    merged: dict[tuple[IndicatorType, str], ParsedIndicator] = {}
+    for item in batch:
+        key = (item.type, item.value)
+        current = merged.get(key)
+        if current is None:
+            merged[key] = item
+            continue
+        merged[key] = replace(
+            current,
+            first_seen=min(current.first_seen, item.first_seen),
+            last_seen=max(current.last_seen, item.last_seen),
+            raw=item.raw,
+        )
+    return list(merged.values())
 
 
 class BaseIngestor:
@@ -139,62 +163,123 @@ class BaseIngestor:
         self._check_unexpected_ratio(run, unexpected_skips)
 
     def _store(self, run: IngestRun, batch: list[ParsedIndicator]) -> None:
-        for item in batch:
-            indicator_id, inserted = self._upsert_indicator(item)
-            self._upsert_source(indicator_id, item, run.id)
-            if item.type is IndicatorType.IP and self.geoip is not None:
-                info = self.geoip.lookup(item.value)
-                if info is not None:
-                    upsert_ip_enrichment(self.session, indicator_id, info)
-            if inserted:
-                run.indicators_new += 1
-            else:
-                run.indicators_updated += 1
+        """Store one batch with a fixed number of statements, not one per row.
+
+        Over a WAN to a hosted database the per-row roundtrips dominated: two sequential
+        upserts per row at 40-100 ms of latency capped ingestion at 6-12 rows a second.
+        The batch is deduplicated, sent as multi-row VALUES upserts, and the source rows
+        are built from the returned ids, so a batch costs two statements (three when IPs
+        need GeoIP enrichment) whatever its size.
+        """
+        rows = _collapse(batch)
+        if not rows:
+            self.session.commit()
+            return
+
+        insert = pg_insert(Indicator).values(
+            [
+                {
+                    "type": item.type,
+                    "value": item.value,
+                    "first_seen": item.first_seen,
+                    "last_seen": item.last_seen,
+                    "raw": item.raw,
+                }
+                for item in rows
+            ]
+        )
+        stored = self.session.execute(
+            insert.on_conflict_do_update(
+                index_elements=[Indicator.type, Indicator.value],
+                set_={
+                    # LEAST/GREATEST keep the earliest first_seen and the latest last_seen.
+                    "first_seen": func.least(Indicator.first_seen, insert.excluded.first_seen),
+                    "last_seen": func.greatest(Indicator.last_seen, insert.excluded.last_seen),
+                    "raw": insert.excluded.raw,
+                },
+            )
+            # (xmax = 0) marks the rows this very statement inserted.
+            .returning(
+                Indicator.id,
+                Indicator.type,
+                Indicator.value,
+                literal_column("(xmax = 0)").label("inserted"),
+            )
+        ).all()
+        ids = {(type_, value_): (id_, inserted) for id_, type_, value_, inserted in stored}
+        inserted_count = sum(1 for _, inserted in ids.values() if inserted)
+        run.indicators_new += inserted_count
+        run.indicators_updated += len(rows) - inserted_count
+
+        source_insert = pg_insert(IndicatorSource).values(
+            [
+                {
+                    "indicator_id": ids[(item.type, item.value)][0],
+                    "feed": self.feed,
+                    "first_seen": item.first_seen,
+                    "last_seen": item.last_seen,
+                    # A new row is not listed until the run that saw it finishes successfully.
+                    "last_listed_run_id": run.id,
+                    "listed": False,
+                }
+                for item in rows
+            ]
+        )
+        self.session.execute(
+            source_insert.on_conflict_do_update(
+                index_elements=[IndicatorSource.indicator_id, IndicatorSource.feed],
+                set_={
+                    "first_seen": func.least(
+                        IndicatorSource.first_seen, source_insert.excluded.first_seen
+                    ),
+                    "last_seen": func.greatest(
+                        IndicatorSource.last_seen, source_insert.excluded.last_seen
+                    ),
+                    # Keep the current `listed` value until the run completes; only its id moves.
+                    "last_listed_run_id": run.id,
+                },
+            )
+        )
+
+        self._store_enrichments(rows, ids)
         self.session.commit()
 
-    def _upsert_indicator(self, item: ParsedIndicator) -> tuple[uuid.UUID, bool]:
-        insert = pg_insert(Indicator).values(
-            type=item.type,
-            value=item.value,
-            first_seen=item.first_seen,
-            last_seen=item.last_seen,
-            raw=item.raw,
-        )
-        statement = insert.on_conflict_do_update(
-            index_elements=[Indicator.type, Indicator.value],
-            set_={
-                # LEAST/GREATEST keep the earliest first_seen and the latest last_seen ever seen.
-                "first_seen": func.least(Indicator.first_seen, insert.excluded.first_seen),
-                "last_seen": func.greatest(Indicator.last_seen, insert.excluded.last_seen),
-                "raw": insert.excluded.raw,
-            },
-        ).returning(Indicator.id, literal_column("(xmax = 0)").label("inserted"))
-
-        indicator_id, inserted = self.session.execute(statement).one()
-        return indicator_id, inserted
-
-    def _upsert_source(
-        self, indicator_id: uuid.UUID, item: ParsedIndicator, run_id: uuid.UUID
+    def _store_enrichments(
+        self,
+        rows: list[ParsedIndicator],
+        ids: dict[tuple[IndicatorType, str], tuple[uuid.UUID, bool]],
     ) -> None:
-        insert = pg_insert(IndicatorSource).values(
-            indicator_id=indicator_id,
-            feed=self.feed,
-            first_seen=item.first_seen,
-            last_seen=item.last_seen,
-            # A new row is not listed until the run that saw it finishes successfully.
-            last_listed_run_id=run_id,
-            listed=False,
+        """One statement for the whole batch's GeoIP rows; absent when none apply."""
+        if self.geoip is None:
+            return
+
+        enrichments = []
+        for item in rows:
+            if item.type is not IndicatorType.IP:
+                continue
+            info = self.geoip.lookup(item.value)
+            if info is None:
+                continue
+            enrichments.append(
+                {
+                    "indicator_id": ids[(item.type, item.value)][0],
+                    "country_code": info.country_code,
+                    "country_name": info.country_name,
+                    "asn": info.asn,
+                    "as_org": info.as_org,
+                    "enriched_at": func.now(),
+                }
+            )
+        if not enrichments:
+            return
+
+        insert = pg_insert(IPEnrichment).values(enrichments)
+        self.session.execute(
+            insert.on_conflict_do_update(
+                index_elements=[IPEnrichment.indicator_id],
+                set_={key: value for key, value in enrichments[0].items() if key != "indicator_id"},
+            )
         )
-        statement = insert.on_conflict_do_update(
-            index_elements=[IndicatorSource.indicator_id, IndicatorSource.feed],
-            set_={
-                "first_seen": func.least(IndicatorSource.first_seen, insert.excluded.first_seen),
-                "last_seen": func.greatest(IndicatorSource.last_seen, insert.excluded.last_seen),
-                # Keep the current `listed` value until the run completes; only its id moves.
-                "last_listed_run_id": run_id,
-            },
-        )
-        self.session.execute(statement)
 
     def _refresh_listing(self, run: IngestRun) -> None:
         """Mark which of this feed's sources appeared in the export that just finished.

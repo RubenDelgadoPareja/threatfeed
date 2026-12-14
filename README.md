@@ -471,6 +471,14 @@ Short version; detailed notes will grow with the project.
 - **Commit per batch, not per file.** 500 rows per transaction keeps locks and WAL bounded; a
   crash leaves committed batches plus a `failed` run, and the idempotent upsert makes re-running
   converge. All-or-nothing would mean one bad row discards an entire download.
+- **The batch is stored with a fixed number of statements, not one per row.** Over a WAN to a
+  hosted database, two sequential upserts per row at 40-100 ms of latency capped ingestion at
+  6-12 rows a second (measured: a 25k-row feed ran for over an hour on a GitHub runner). The
+  batch is deduplicated first — PostgreSQL refuses an ON CONFLICT that would affect one row
+  twice, and the merge keeps the earliest first_seen, the latest last_seen and the last payload,
+  exactly as consecutive per-row upserts did — and sent as multi-row VALUES upserts whose
+  returned ids build the source rows. One batch costs three statements (four with GeoIP rows),
+  measured at ~1,500 rows a second from a laptop, ~50× the per-row path.
 - **Known unsupported types are skipped; malformed rows fail the run.** ThreatFox's `sha1_hash`
   IOCs do not fit the closed vocabulary, so they are counted in `rows_skipped` without tripping
   the guard. More than 10% malformed rows still fail the run: that is a format change.
@@ -550,6 +558,11 @@ Short version; detailed notes will grow with the project.
   advisory locks work unchanged — with 1 GB of storage (we use ~475 MB) and a six-hour restore
   window, which is why a daily full dump goes to an Actions artifact. The clock keeps running
   when the local machine is off; the API stays local and reads the hosted store on demand.
+- **abuse.ch feeds stay off the hosted runners: they throttle datacenter IPs.** URLhaus from a
+  GitHub runner received 1 MB of a 31 MB export in nineteen minutes before the server closed the
+  connection — that is deliberate strangling, not a network blip. URLhaus and ThreatFox are
+  ingested from the local machine (when it is on) against the same hosted store; Cert.pl,
+  Blocklist.de and PhishTank run on Actions around the clock.
 - **Confidence counts operators that still list the indicator, not feeds.** A dropped source no
   longer vouches for it, and the abuse.ch feeds share methodology and blind spots, so two of
   them are one voice. Measured on the live store (`docs/analysis/`): 99.74 % of indicators have

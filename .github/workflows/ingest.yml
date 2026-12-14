@@ -8,9 +8,9 @@ name: Ingest
 #   00:30 UTC -> ThreatFox (the abuse.ch quota resets at 00:00)
 
 on:
-  # Disabled until the set-based batch upsert lands: per-row upserts over the WAN cap
-  # ingestion at ~6-12 rows/second, so every hourly run dragged for hours and failed.
-  # workflow_dispatch below still runs the pipeline on demand.
+  schedule:
+    - cron: "0 * * * *"
+    - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
       feed:

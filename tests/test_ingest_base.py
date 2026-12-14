@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from io import StringIO
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.orm import Session
 
 from threatfeed.classification import MAX_VALUE_LENGTH
@@ -133,3 +133,102 @@ def test_values_above_the_api_limit_are_skipped(db_session: Session) -> None:
     assert run.status == IngestStatus.SUCCEEDED
     assert (run.rows_read, run.rows_skipped) == (21, 1)
     assert run.indicators_new == 20
+
+
+def _statement_counter(db_session: Session) -> list[str]:
+    """Collect the DML the session sends, to count data roundtrips.
+
+    Savepoint bookkeeping from the test transaction mode is excluded on purpose: the
+    contract under test is how many times the batch crosses the wire with data.
+    """
+    statements: list[str] = []
+
+    def collect(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")):
+            statements.append(statement)
+
+    event.listen(db_session.connection(), "before_cursor_execute", collect)
+    return statements
+
+
+def test_a_batch_costs_two_statements_not_one_per_row(db_session: Session) -> None:
+    # Over a WAN, statements are latency: two sequential upserts per row capped hosted
+    # ingestion at 6-12 rows/second. A batch must stay a fixed number of roundtrips.
+    ingestor = _ingestor(db_session)
+    with track_run(db_session, "stub") as run:
+        pass
+    batch = [
+        ParsedIndicator(
+            type=IndicatorType.DOMAIN,
+            value=f"row-{n}.example",
+            first_seen=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+            last_seen=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+            raw={"n": n},
+        )
+        for n in range(20)
+    ]
+
+    statements = _statement_counter(db_session)
+    ingestor._store(run, batch)
+
+    # Two data upserts (indicators, sources) plus the constant flush of the run's
+    # counters — one UPDATE ingest_runs per batch, not per row.
+    assert len(statements) == 3, statements
+
+
+def test_an_ip_batch_with_geoip_costs_three_statements(db_session: Session) -> None:
+    ingestor = IPStubIngestor(db_session, Settings(_env_file=None), FakeGeo())
+    with track_run(db_session, "ipstub") as run:
+        pass
+    batch = [
+        ParsedIndicator(
+            type=IndicatorType.IP,
+            value=f"10.0.{n}.1",
+            first_seen=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+            last_seen=datetime(2026, 12, 14, 12, 0, tzinfo=UTC),
+            raw={},
+        )
+        for n in range(20)
+    ]
+
+    statements = _statement_counter(db_session)
+    ingestor._store(run, batch)
+
+    # Indicators, sources, the batch's enrichment and the constant run-counter flush.
+    assert len(statements) == 4, statements
+    enrichments = db_session.scalars(select(IPEnrichment)).all()
+    assert len(enrichments) == 20
+
+
+def test_batch_internal_duplicates_collapse(db_session: Session) -> None:
+    # PostgreSQL refuses ON CONFLICT DO UPDATE affecting one row twice, so a batch is
+    # deduplicated first. The earliest first_seen and the latest last_seen win, and the
+    # last raw payload wins, exactly as consecutive per-row upserts behaved.
+    ingestor = _ingestor(db_session)
+    with track_run(db_session, "stub") as run:
+        pass
+    batch = [
+        ParsedIndicator(
+            IndicatorType.DOMAIN,
+            "a.example",
+            datetime(2026, 12, 1, tzinfo=UTC),
+            datetime(2026, 12, 2, tzinfo=UTC),
+            {"n": 1},
+        ),
+        ParsedIndicator(
+            IndicatorType.DOMAIN,
+            "a.example",
+            datetime(2026, 11, 30, tzinfo=UTC),
+            datetime(2026, 12, 5, tzinfo=UTC),
+            {"n": 2},
+        ),
+    ]
+
+    ingestor._store(run, batch)
+
+    indicator = db_session.scalar(select(Indicator).where(Indicator.value == "a.example"))
+    assert indicator is not None
+    assert indicator.first_seen == datetime(2026, 11, 30, tzinfo=UTC)
+    assert indicator.last_seen == datetime(2026, 12, 5, tzinfo=UTC)
+    assert indicator.raw == {"n": 2}
+    assert (run.indicators_new, run.indicators_updated) == (1, 0)
