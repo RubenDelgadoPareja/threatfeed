@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RubenDelgadoPareja/threatfeed/actions/workflows/ci.yml/badge.svg)](https://github.com/RubenDelgadoPareja/threatfeed/actions/workflows/ci.yml)
 
-**Public API:** `PLACEHOLDER-SET-AFTER-FIRST-DEPLOY` — the read API runs as a serverless function
+**Public API:** `https://threatfeed-xi.vercel.app` — the read API runs as a serverless function
 on Vercel's free plan, reading the hosted Neon store. `/health` and `/health/feeds` are open;
 everything else needs a bearer key (`python -m threatfeed.keys create`). Honest limits of the
 free tier: request bodies cap at 4.5 MB (so `/analyze/logs` only accepts small logs), and with
