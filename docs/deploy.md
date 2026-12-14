@@ -102,6 +102,29 @@ Actions artifact with 90 days of retention — GeoIP enrichment is off on the ru
 local worker covers it while it is on), and there is no public API: the data is always-on,
 the API stays wherever you run it.
 
+## Public API on Vercel (free)
+
+The API is the request-driven half of the system, so it fits serverless even though the
+ingestion pipeline never could: `api/index.py` exposes the FastAPI app, `vercel.json` builds
+it into a single Python function with `src/threatfeed/**` shipped along, and `requirements.txt`
+carries only what a request needs (celery included, solely because `/health/feeds` imports the
+Beat schedule to derive cadences). Every merge to `develop` redeploys through the GitHub
+integration.
+
+It connects to Neon through the **pooled** endpoint: serverless scales many short-lived
+connections, which is exactly what the pooler exists for, and the read paths never touch the
+session advisory locks that made ingestion use the direct endpoint instead. Environment
+variables in the Vercel project: `POSTGRES_HOST` (pooled), `POSTGRES_USER`,
+`POSTGRES_PASSWORD`, `POSTGRES_DB=threatfeed`, `POSTGRES_SSLMODE=require`. No abuse.ch key —
+the function never ingests.
+
+Verified behavior to expect on the free plan: `/health` and `/health/feeds` answer publicly,
+`/stats` is 401 without a key, request bodies above 4.5 MB are rejected by the platform
+(`413`) before reaching `/analyze/logs`, and with no Redis configured the `/check` cache and
+the rate limits fail open — the same measured behavior as ingestion without Redis — with a
+warning per request in the function logs. The app runs in a single region; cold starts after
+idle are a few hundred milliseconds plus Neon's compute wake-up.
+
 ## Updating
 
 ```bash

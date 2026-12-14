@@ -2,6 +2,12 @@
 
 [![CI](https://github.com/RubenDelgadoPareja/threatfeed/actions/workflows/ci.yml/badge.svg)](https://github.com/RubenDelgadoPareja/threatfeed/actions/workflows/ci.yml)
 
+**Public API:** `PLACEHOLDER-SET-AFTER-FIRST-DEPLOY` — the read API runs as a serverless function
+on Vercel's free plan, reading the hosted Neon store. `/health` and `/health/feeds` are open;
+everything else needs a bearer key (`python -m threatfeed.keys create`). Honest limits of the
+free tier: request bodies cap at 4.5 MB (so `/analyze/logs` only accepts small logs), and with
+no Redis there the `/check` cache and the rate limits fail open by design.
+
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.141-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)
