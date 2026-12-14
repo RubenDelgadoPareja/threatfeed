@@ -3,14 +3,17 @@ name: Ingest
 # Replaces Celery Beat for the hosted store: GitHub runs the ingestions on cron
 # against the Neon free-tier Postgres (real Postgres, so migrations and the
 # advisory locks work unchanged). The repo is public, so the runners cost nothing.
-# Cadence mirrors the local Beat schedule exactly:
-#   hourly    -> URLhaus + Blocklist.de (+ Cert.pl and PhishTank every 6th hour)
-#   00:30 UTC -> ThreatFox (the abuse.ch quota resets at 00:00)
+# Only feeds that tolerate datacenter IPs run here: abuse.ch throttled URLhaus to
+# 1 MB of a 31 MB export over nineteen minutes from a runner, so URLhaus and
+# ThreatFox are ingested from the local machine against the same store instead.
+# Cadence for what remains:
+#   hourly                -> Blocklist.de
+#   every 6th hour        -> Cert.pl and PhishTank
+
 
 on:
   schedule:
     - cron: "0 * * * *"
-    - cron: "30 0 * * *"
   workflow_dispatch:
     inputs:
       feed:
@@ -20,11 +23,9 @@ on:
         type: choice
         options:
           - "hourly"
-          - "urlhaus"
           - "blocklist_de"
           - "certpl"
           - "phishtank"
-          - "threatfox"
 
 # Queue, never cancel: a mid-flight ingestion would leave a committed-but-incomplete
 # run, and the next run converges anyway thanks to the idempotent upserts.
@@ -85,8 +86,6 @@ jobs:
 
       # !cancelled() keeps the remaining feeds running when one fails, and the failure
       # still fails the job; steps.migrate guards against ingesting unmigrated.
-      - run: uv run python -m threatfeed.ingest urlhaus
-        if: ${{ !cancelled() && steps.migrate.outcome == 'success' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'urlhaus') }}
       - run: uv run python -m threatfeed.ingest blocklist_de
         if: ${{ !cancelled() && steps.migrate.outcome == 'success' && (github.event_name == 'schedule' || inputs.feed == 'hourly' || inputs.feed == 'blocklist_de') }}
       - run: uv run python -m threatfeed.ingest certpl
@@ -115,50 +114,6 @@ jobs:
 
           print("### Ingestion summary\n")
           print(f"Database size: **{size}** (free tier ceiling: 1 GB)\n")
-          print("| feed | status | rows | started (UTC) |")
-          print("| --- | --- | --- | --- |")
-          for feed, status, rows, started in runs:
-              print(f"| {feed} | {status} | {rows} | {started} |")
-          PY
-
-  threatfox:
-    if: github.event.schedule == '30 0 * * *' || inputs.feed == 'threatfox'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          python-version: "3.12"
-          enable-cache: true
-      - run: uv sync --frozen
-        id: install
-        if: ${{ !cancelled() }}
-      - run: uv run alembic upgrade head
-        id: migrate
-        if: ${{ !cancelled() }}
-      - run: uv run python -m threatfeed.ingest threatfox
-        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
-      - name: Summary
-        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
-        run: |
-          uv run python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          from sqlalchemy import text
-
-          from threatfeed.db.session import get_engine
-
-          with get_engine().connect() as connection:
-              size = connection.execute(
-                  text("select pg_size_pretty(pg_database_size(current_database()))")
-              ).scalar()
-              runs = connection.execute(
-                  text(
-                      "select feed, status, rows_read, to_char(started_at, 'YYYY-MM-DD HH24:MI') "
-                      "from ingest_runs where feed = 'threatfox' order by started_at desc limit 3"
-                  )
-              ).fetchall()
-
-          print("### ThreatFox run\n")
-          print(f"Database size: **{size}**\n")
           print("| feed | status | rows | started (UTC) |")
           print("| --- | --- | --- | --- |")
           for feed, status, rows, started in runs:
