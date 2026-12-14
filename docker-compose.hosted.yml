@@ -1,0 +1,25 @@
+# Local override: run the Celery worker and Beat against the hosted Neon store instead of
+# the local database, so the two abuse.ch feeds — throttled to datacenter IPs and therefore
+# excluded from the GitHub Actions schedule — land in the same place the hosted feeds write.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.hosted.yml up -d worker beat
+#
+# The HOSTED_* values live in the gitignored .env; pydantic ignores names it does not know,
+# so they are invisible to the application. Everything else (API, tests, migrations on the
+# host) keeps using the local database. The hosted feeds also run here when this stack is
+# up: the per-feed advisory lock in the same Postgres makes the overlap a skip, not a race.
+services:
+  worker:
+    environment:
+      POSTGRES_HOST: ${HOSTED_POSTGRES_HOST}
+      POSTGRES_USER: ${HOSTED_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${HOSTED_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${HOSTED_POSTGRES_DB}
+      POSTGRES_SSLMODE: require
+  beat:
+    environment:
+      POSTGRES_HOST: ${HOSTED_POSTGRES_HOST}
+      POSTGRES_USER: ${HOSTED_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${HOSTED_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${HOSTED_POSTGRES_DB}
+      POSTGRES_SSLMODE: require
