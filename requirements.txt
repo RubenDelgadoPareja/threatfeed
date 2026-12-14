@@ -1,0 +1,10 @@
+# The serverless API only. Celery is here because /health/feeds imports the Beat
+# schedule (celery.schedules.crontab) to derive each feed's cadence; uvicorn, alembic,
+# geoip2 and the HTTP tooling are ingestion-side and never load in a request.
+fastapi>=0.141.1
+sqlalchemy>=2.0.52
+psycopg[binary]>=3.3.5
+pydantic-settings>=2.15.0
+redis>=5.0.0
+python-multipart>=0.0.34
+celery>=5.7.0

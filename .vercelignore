@@ -1,0 +1,10 @@
+.venv
+.cache
+backups
+tests
+docs
+.git
+.env
+.github
+*.mmdb
+*.sql.gz
