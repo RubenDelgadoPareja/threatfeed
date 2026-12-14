@@ -5,6 +5,5 @@
       "includeFiles": "src/threatfeed/**/*.py",
       "maxDuration": 60
     }
-  },
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
+  }
 }
